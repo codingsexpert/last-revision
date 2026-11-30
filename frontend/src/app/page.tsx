@@ -1,30 +1,130 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { fetchBackendHealth, type HealthResponse } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  fetchBackendHealth,
+  listPapers,
+  uploadPaper,
+  type HealthResponse,
+  type PaperRecord,
+  type UploadPaperResponse,
+} from "@/lib/api";
 
 export default function Home() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState(true);
 
-  const checkHealth = async () => {
-    setLoading(true);
-    setError(null);
+  const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const [file, setFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState("Computer Science");
+  const [examMode, setExamMode] = useState("university");
+  const [layoutMode, setLayoutMode] = useState<"2x2_a4" | "a6_booklet">("2x2_a4");
+  const [density, setDensity] = useState<"compact" | "comfort">("compact");
+
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadResult, setUploadResult] = useState<UploadPaperResponse | null>(null);
+
+  const loadPapers = useCallback(async () => {
+    try {
+      const items = await listPapers();
+      setPapers(items);
+    } catch {
+      // Ignore if schema is not ready yet
+    }
+  }, []);
+
+  const checkHealth = useCallback(async (showSpinner = true) => {
+    if (showSpinner) {
+      setLoadingHealth(true);
+    }
+    setHealthError(null);
     try {
       const data = await fetchBackendHealth();
       setHealth(data);
+      if (data.supabase?.schema_ready) {
+        const items = await listPapers().catch(() => []);
+        setPapers(items);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Backend unreachable");
+      setHealthError(err instanceof Error ? err.message : "Backend unreachable");
       setHealth(null);
     } finally {
-      setLoading(false);
+      setLoadingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchBackendHealth()
+      .then((data) => {
+        if (!active) return;
+        setHealth(data);
+        setHealthError(null);
+        if (data.supabase?.schema_ready) {
+          listPapers()
+            .then((items) => {
+              if (active) setPapers(items);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setHealthError(err instanceof Error ? err.message : "Backend unreachable");
+        setHealth(null);
+      })
+      .finally(() => {
+        if (active) setLoadingHealth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleFileSelect = (selected: File | null) => {
+    setUploadError(null);
+    setUploadResult(null);
+    setFile(selected);
+    if (selected && !title.trim()) {
+      setTitle(selected.name.replace(/\.[^/.]+$/, ""));
     }
   };
 
-  useEffect(() => {
-    checkHealth();
-  }, []);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!file) {
+      setUploadError("Please select a PDF or image file first.");
+      return;
+    }
+
+    setUploading(true);
+    setUploadError(null);
+    setUploadResult(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("title", title.trim() || file.name);
+      formData.append("subject", subject);
+      formData.append("exam_mode", examMode);
+      formData.append("layout_mode", layoutMode);
+      formData.append("density", density);
+
+      const res = await uploadPaper(formData);
+      setUploadResult(res);
+      setFile(null);
+      setTitle("");
+      await loadPapers();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -45,7 +145,7 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-3">
-            {loading ? (
+            {loadingHealth ? (
               <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-slate-400" />
                 Checking API...
@@ -62,7 +162,7 @@ export default function Home() {
               </span>
             )}
             <button
-              onClick={checkHealth}
+              onClick={() => checkHealth(true)}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               Refresh
@@ -71,77 +171,238 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-6 py-10">
-        <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-            Turn any Question Paper into Compact Revision Notes
+      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+        {health?.supabase && !health.supabase.schema_ready && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800">
+            <strong>Supabase Schema Pending:</strong>{" "}
+            {health.supabase.detail || "Run 001_initial_schema.sql in Supabase SQL Editor."}
+          </div>
+        )}
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">
+            Upload Question Paper
           </h2>
-          <p className="mt-2 max-w-2xl text-sm text-slate-600">
-            Upload a PDF or image of your question paper. Last Revision preserves
-            the exact section &amp; question numbering, generates marks-weighted
-            exam answers, and exports crisp 2×2 A4 sheets or A6 pocket booklets.
+          <p className="mt-1 text-xs text-slate-500">
+            Supports PDF, PNG, JPG, and WEBP (max 20 MB). Exact paper numbering
+            and sequence will be preserved.
           </p>
 
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Step 1 · Paper-Sync
-              </div>
-              <p className="mt-1 text-sm font-medium text-slate-800">
-                Exact Sequence &amp; Numbering
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Preserves 1.(a), 1.(b), OR choices, and marks tags.
+          <form onSubmit={handleSubmit} className="mt-5 space-y-5">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const dropped = e.dataTransfer.files?.[0] || null;
+                handleFileSelect(dropped);
+              }}
+              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
+                dragActive
+                  ? "border-slate-900 bg-slate-100"
+                  : "border-slate-300 bg-slate-50 hover:border-slate-400"
+              }`}
+            >
+              <input
+                id="paper-file"
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                className="hidden"
+                onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              />
+              <label
+                htmlFor="paper-file"
+                className="cursor-pointer text-sm font-medium text-slate-700"
+              >
+                {file ? (
+                  <span className="text-slate-900">
+                    Selected: <strong>{file.name}</strong> (
+                    {(file.size / 1024).toFixed(1)} KB)
+                  </span>
+                ) : (
+                  <>
+                    Drag &amp; drop your question paper here, or{" "}
+                    <span className="underline">browse</span>
+                  </>
+                )}
+              </label>
+              <p className="mt-1 text-xs text-slate-400">
+                PDF, PNG, JPG, WEBP up to 20 MB
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Step 2 · Marks-Aware AI
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Paper Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g., Java Programming End-Sem 2025"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                />
               </div>
-              <p className="mt-1 text-sm font-medium text-slate-800">
-                Structured Exam Answers
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Bold keywords, code blocks, math formulas &amp; diagrams.
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Step 3 · Compact Export
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Subject
+                </label>
+                <input
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="e.g., Object-Oriented Programming"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                />
               </div>
-              <p className="mt-1 text-sm font-medium text-slate-800">
-                2×2 A4 &amp; A6 Booklet PDF
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                4 logical pages per A4 sheet with cut/fold imposition.
-              </p>
             </div>
-          </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Exam Mode
+                </label>
+                <select
+                  value={examMode}
+                  onChange={(e) => setExamMode(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="university">University / B.Tech</option>
+                  <option value="board">School / Board (CBSE/ICSE)</option>
+                  <option value="competitive">Competitive Exam</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Print Layout Mode
+                </label>
+                <select
+                  value={layoutMode}
+                  onChange={(e) =>
+                    setLayoutMode(e.target.value as "2x2_a4" | "a6_booklet")
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="2x2_a4">2×2 A4 Sheet (4 Pages/Sheet)</option>
+                  <option value="a6_booklet">A6 Pocket Mini Booklet</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Text Density
+                </label>
+                <select
+                  value={density}
+                  onChange={(e) =>
+                    setDensity(e.target.value as "compact" | "comfort")
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="compact">Ultra-Compact (Max Paper Save)</option>
+                  <option value="comfort">Comfort Read</option>
+                </select>
+              </div>
+            </div>
+
+            {uploadError && (
+              <div className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+                {uploadError}
+              </div>
+            )}
+
+            {uploadResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                <strong>Uploaded!</strong> Paper ID:{" "}
+                <span className="font-mono">{uploadResult.paper.id}</span> · Job
+                Status: <strong>{uploadResult.status}</strong> · Trace ID:{" "}
+                <span className="font-mono">{uploadResult.trace_id}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={uploading || !file}
+              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {uploading ? "Uploading to Supabase..." : "Upload Question Paper"}
+            </button>
+          </form>
         </section>
 
-        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Recent Uploaded Papers
+            </h3>
+            <button
+              onClick={loadPapers}
+              className="text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              Reload
+            </button>
+          </div>
+
+          {papers.length === 0 ? (
+            <p className="mt-3 text-xs text-slate-500">
+              No papers uploaded yet. Upload your first question paper above!
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100">
+              {papers.map((p) => {
+                const latestRun = p.pipeline_runs?.[0];
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between py-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {p.title}
+                      </div>
+                      <div className="mt-0.5 text-slate-500">
+                        {p.subject} · {p.source_file_type.toUpperCase()} ·{" "}
+                        {p.layout_mode === "2x2_a4"
+                          ? "2×2 A4 Sheet"
+                          : "A6 Pocket Booklet"}
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                      {latestRun?.status || "uploaded"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="text-sm font-semibold text-slate-900">
             System Connectivity &amp; Observability
           </h3>
-          {error ? (
+          {healthError ? (
             <div className="mt-3 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
-              Could not reach FastAPI backend: {error}. Make sure uvicorn is
-              running on port 8000.
+              Could not reach FastAPI backend: {healthError}.
             </div>
           ) : health ? (
             <div className="mt-3 grid gap-3 text-xs sm:grid-cols-4">
               <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Service</div>
+                <div className="text-slate-500">Supabase DB</div>
                 <div className="mt-1 font-medium text-slate-900">
-                  {health.service}
-                </div>
-              </div>
-              <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Supabase</div>
-                <div className="mt-1 font-medium text-slate-900">
-                  {health.config_loaded.supabase_configured
-                    ? "Configured"
-                    : "Missing"}
+                  {health.supabase?.schema_ready
+                    ? "Connected & Ready"
+                    : health.supabase?.connected
+                    ? "Connected (Schema Pending)"
+                    : "Disconnected"}
                 </div>
               </div>
               <div className="rounded-lg bg-slate-50 p-3">
@@ -150,6 +411,12 @@ export default function Home() {
                   {health.config_loaded.gemini_configured
                     ? "Configured"
                     : "Missing"}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-slate-500">Environment</div>
+                <div className="mt-1 font-medium text-slate-900">
+                  {health.environment}
                 </div>
               </div>
               <div className="rounded-lg bg-slate-50 p-3">
