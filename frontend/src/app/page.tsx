@@ -3,6 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  Activity,
+  ArrowRight,
+  BookOpen,
+  Check,
+  Grid2x2,
+  RefreshCw,
+  UploadCloud,
+} from "lucide-react";
+import {
   fetchBackendHealth,
   listPapers,
   uploadPaper,
@@ -10,6 +19,7 @@ import {
   type PaperRecord,
   type UploadPaperResponse,
 } from "@/lib/api";
+import { LastRevisionStage } from "@/components/LastRevisionStage";
 
 export default function Home() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -133,8 +143,8 @@ export default function Home() {
       <div className="sticky top-0 z-30 px-4 pt-4 sm:px-6">
         <header className="glass-panel mx-auto flex max-w-5xl items-center justify-between rounded-2xl px-5 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/25">
-              LR
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-300/35 bg-gradient-to-br from-cyan-400/25 to-indigo-500/25 text-cyan-300 shadow-lg shadow-cyan-500/15">
+              <Grid2x2 size={20} strokeWidth={2} />
             </div>
             <div>
               <h1 className="text-base font-semibold tracking-tight text-white">
@@ -149,8 +159,9 @@ export default function Home() {
           <div className="flex items-center gap-2.5">
             <Link
               href="/observability"
-              className="glass-card rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15 hover:text-white"
+              className="glass-card inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15 hover:text-white"
             >
+              <Activity size={13} />
               Observability
             </Link>
 
@@ -173,8 +184,9 @@ export default function Home() {
 
             <button
               onClick={() => checkHealth(true)}
-              className="glass-card rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15"
+              className="glass-card inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15"
             >
+              <RefreshCw size={12} />
               Refresh
             </button>
           </div>
@@ -196,6 +208,10 @@ export default function Home() {
             question numbering, write crisp marks-aware answers, and pack 4 pages
             onto every A4 sheet or foldable A6 mini booklet.
           </p>
+
+          <div className="mx-auto mt-7 max-w-3xl">
+            <LastRevisionStage />
+          </div>
         </section>
 
         {health?.supabase && !health.supabase.schema_ready && (
@@ -255,8 +271,8 @@ export default function Home() {
                 htmlFor="paper-file"
                 className="flex cursor-pointer flex-col items-center gap-2"
               >
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/20 bg-white/10 text-lg text-cyan-300 shadow-inner">
-                  {file ? "✓" : "↑"}
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/20 bg-white/10 text-cyan-300 shadow-inner">
+                  {file ? <Check size={22} /> : <UploadCloud size={22} />}
                 </div>
                 {file ? (
                   <div className="text-sm text-emerald-200">
@@ -340,8 +356,11 @@ export default function Home() {
                         : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
                     }`}
                   >
-                    <div className="font-semibold">2×2 A4</div>
-                    <div className="text-[10px] opacity-75">4 pages/sheet</div>
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <Grid2x2 size={13} />
+                      2×2 A4
+                    </div>
+                    <div className="mt-0.5 text-[10px] opacity-75">4 pages/sheet</div>
                   </button>
                   <button
                     type="button"
@@ -352,8 +371,11 @@ export default function Home() {
                         : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
                     }`}
                   >
-                    <div className="font-semibold">A6 Booklet</div>
-                    <div className="text-[10px] opacity-75">Fold &amp; carry</div>
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <BookOpen size={13} />
+                      A6 Booklet
+                    </div>
+                    <div className="mt-0.5 text-[10px] opacity-75">Fold &amp; carry</div>
                   </button>
                 </div>
               </div>
@@ -419,9 +441,16 @@ export default function Home() {
               <button
                 type="submit"
                 disabled={uploading || !file}
-                className="btn-liquid rounded-2xl px-6 py-3 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-45"
+                className="btn-liquid inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {uploading ? "Uploading to Supabase..." : "Upload Question Paper →"}
+                {uploading ? (
+                  "Uploading to Supabase..."
+                ) : (
+                  <>
+                    Upload Question Paper
+                    <ArrowRight size={15} />
+                  </>
+                )}
               </button>
             </div>
           </form>
