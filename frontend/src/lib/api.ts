@@ -237,6 +237,68 @@ export function getPdfDownloadUrl(downloadPath: string): string {
   return `${API_BASE_URL}${downloadPath}`;
 }
 
+export interface ObservabilitySummary {
+  pipeline_metrics: {
+    total_runs: number;
+    completed_runs: number;
+    failed_runs: number;
+    success_rate_pct: number;
+    avg_extract_ms: number;
+    avg_generate_ms: number;
+    avg_render_ms: number;
+    avg_total_ms: number;
+  };
+  ai_metrics: {
+    total_calls: number;
+    total_input_tokens: number;
+    total_output_tokens: number;
+    total_tokens: number;
+    total_estimated_cost_usd: number;
+    total_retries: number;
+    rate_limit_hits: number;
+  };
+  recent_runs: Array<{
+    id: string;
+    paper_id: string;
+    trace_id: string;
+    status: string;
+    page_count: number | null;
+    questions_extracted: number | null;
+    extract_ms: number | null;
+    generate_ms: number | null;
+    render_ms: number | null;
+    total_ms: number | null;
+    failed_stage: string | null;
+    created_at: string;
+  }>;
+  recent_ai_calls: Array<{
+    id: string;
+    trace_id: string;
+    stage: string;
+    model_name: string;
+    prompt_version: string;
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+    latency_ms: number;
+    retry_count: number;
+    http_status: number;
+    created_at: string;
+  }>;
+}
+
+export async function fetchObservabilitySummary(): Promise<ObservabilitySummary> {
+  const res = await fetch(`${API_BASE_URL}/api/observability/summary`, {
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Failed to load telemetry (${res.status})`);
+  }
+  return data;
+}
+
 export async function bulkSelectQuestions(
   paperId: string,
   isSelected: boolean
