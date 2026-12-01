@@ -21,8 +21,8 @@ class Settings(BaseSettings):
     SUPABASE_STORAGE_BUCKET: str = "question-papers"
 
     GEMINI_API_KEY: str = ""
-    GEMINI_EXTRACT_MODEL: str = "gemini-2.5-flash"
-    GEMINI_ANSWER_MODEL: str = "gemini-2.5-flash"
+    GEMINI_EXTRACT_MODEL: str = "gemini-3.8-flash"
+    GEMINI_ANSWER_MODEL: str = "gemini-3.8-flash"
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_ENV_PATH),

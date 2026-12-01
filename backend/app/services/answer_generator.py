@@ -65,7 +65,10 @@ def _generate_single_sync(
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    model_name = settings.GEMINI_ANSWER_MODEL
+    primary_model = settings.GEMINI_ANSWER_MODEL
+    candidate_models = [primary_model] + [
+        m for m in ("gemini-3.7-flash", "gemini-3.5-flash") if m != primary_model
+    ]
 
     marks_guide = build_marks_instruction(question.get("marks"), exam_mode, subject)
     extra_instruction = ""
@@ -89,6 +92,7 @@ def _generate_single_sync(
 
     last_error: Optional[Exception] = None
     for attempt in range(max_retries):
+        model_name = candidate_models[min(attempt, len(candidate_models) - 1)]
         start = time.perf_counter()
         try:
             response = client.models.generate_content(

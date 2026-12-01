@@ -63,7 +63,10 @@ def extract_questions_with_gemini(
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    model_name = settings.GEMINI_EXTRACT_MODEL
+    primary_model = settings.GEMINI_EXTRACT_MODEL
+    candidate_models = [primary_model] + [
+        m for m in ("gemini-3.7-flash", "gemini-3.5-flash") if m != primary_model
+    ]
 
     contents: list = [
         types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
@@ -75,6 +78,7 @@ def extract_questions_with_gemini(
 
     last_error: Optional[Exception] = None
     for attempt in range(max_retries):
+        model_name = candidate_models[min(attempt, len(candidate_models) - 1)]
         start = time.perf_counter()
         try:
             response = client.models.generate_content(
