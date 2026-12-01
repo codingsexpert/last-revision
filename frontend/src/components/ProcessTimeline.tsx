@@ -19,6 +19,7 @@ export interface ProcessStep {
   state: ProcessStepState;
   completed?: number;
   total?: number;
+  duration_ms?: number;
 }
 
 interface ProcessTimelineProps {
@@ -65,14 +66,14 @@ export function ProcessTimeline({
     ? "Stopped on a step"
     : hasActive
       ? activeStep?.label || "Working..."
-      : `Finished ${doneCount} steps`;
+      : `Completed in ${secondsText} · ${doneCount} steps`;
 
   return (
-    <div className="studio-well overflow-hidden rounded-xl border border-black/[0.06] transition-all">
+    <div className="overflow-hidden rounded-xl border border-black/[0.07] bg-zinc-50/75 shadow-2xs transition-all">
       <button
         type="button"
         onClick={() => setManualExpanded(!expanded)}
-        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-black/[0.02]"
+        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-black/[0.025]"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           {hasError ? (
@@ -91,11 +92,11 @@ export function ProcessTimeline({
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-xs font-semibold text-zinc-900">
+              <span className="truncate text-[12px] font-semibold tracking-tight text-zinc-900">
                 {headerTitle}
               </span>
               {hasActive && activeStep?.total ? (
-                <span className="shrink-0 rounded-full bg-[#0a6de6]/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#0a6de6]">
+                <span className="shrink-0 rounded-full bg-[#0a6de6]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[#0a6de6]">
                   {activeStep.completed ?? 0}/{activeStep.total}
                 </span>
               ) : null}
@@ -109,19 +110,23 @@ export function ProcessTimeline({
         </div>
 
         <div className="flex shrink-0 items-center gap-2 text-[11px] text-zinc-500">
-          {(startedAt || typeof durationMs === "number") && (
-            <span className="rounded-md bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-600 shadow-2xs ring-1 ring-black/[0.05]">
+          {hasActive && (startedAt || typeof durationMs === "number") && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-700 ring-1 ring-black/[0.06]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#0a6de6]" />
               {secondsText}
             </span>
           )}
-          <span className="flex items-center gap-0.5 text-[11px] font-medium text-zinc-500">
+          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-zinc-500">
+            <span className="hidden sm:inline">
+              {expanded ? "Hide" : "Steps"}
+            </span>
             {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </span>
         </div>
       </button>
 
       {expanded && (
-        <div className="border-t border-black/[0.05] bg-white/45 px-3.5 py-3">
+        <div className="border-t border-black/[0.055] bg-white/80 px-3.5 py-3">
           <div className="space-y-2.5">
             {steps.map((step, idx) => {
               const isLast = idx === steps.length - 1;
@@ -137,7 +142,7 @@ export function ProcessTimeline({
                 <div key={step.id} className="relative flex gap-3">
                   {!isLast && (
                     <span
-                      className={`absolute left-[9px] top-5 bottom-[-10px] w-px ${
+                      className={`absolute left-[9px] top-5 bottom-[-10px] w-px transition-colors ${
                         step.state === "done"
                           ? "bg-emerald-500/35"
                           : "bg-zinc-200"
@@ -151,7 +156,7 @@ export function ProcessTimeline({
                         <Check size={10} strokeWidth={2.8} />
                       </span>
                     ) : step.state === "active" ? (
-                      <span className="relative flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#0a6de6]/15 text-[#0a6de6] ring-2 ring-[#0a6de6]/20">
+                      <span className="relative flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#0a6de6]/12 text-[#0a6de6] ring-2 ring-[#0a6de6]/20">
                         <Loader2 size={10} className="animate-spin" />
                       </span>
                     ) : step.state === "error" ? (
@@ -166,7 +171,7 @@ export function ProcessTimeline({
                   <div className="min-w-0 flex-1 pb-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`text-xs font-medium ${
+                        className={`text-[12px] font-medium ${
                           step.state === "pending"
                             ? "text-zinc-400"
                             : step.state === "error"
@@ -176,11 +181,19 @@ export function ProcessTimeline({
                       >
                         {step.label}
                       </span>
-                      {typeof pct === "number" && (
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500">
-                          {step.completed ?? 0}/{step.total}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {typeof pct === "number" && (
+                          <span className="font-mono text-[10px] font-medium tabular-nums text-zinc-500">
+                            {step.completed ?? 0}/{step.total}
+                          </span>
+                        )}
+                        {step.state === "done" &&
+                          typeof step.duration_ms === "number" && (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-500">
+                              {(step.duration_ms / 1000).toFixed(1)}s
+                            </span>
+                          )}
+                      </div>
                     </div>
 
                     {step.detail && (
@@ -205,10 +218,10 @@ export function ProcessTimeline({
                               ? "bg-emerald-500"
                               : step.state === "error"
                                 ? "bg-rose-500"
-                                : "bg-[#0a6de6]"
+                                : "studio-progress-shimmer"
                           }`}
                           style={{
-                            width: `${step.state === "active" && pct === 0 ? 8 : pct}%`,
+                            width: `${step.state === "active" && pct === 0 ? 10 : pct}%`,
                           }}
                         />
                       </div>

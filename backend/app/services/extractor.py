@@ -5,7 +5,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from app.core.config import get_candidate_models, settings
+from app.core.config import get_candidate_models, get_gemini_client, settings
 from app.core.logging import get_logger
 from app.services.telemetry import log_ai_call
 
@@ -56,27 +56,28 @@ def extract_questions_with_gemini(
     paper_id: str,
     job_id: Optional[str],
     trace_id: str,
+    extracted_text: Optional[str] = None,
     max_retries: int = 3,
 ) -> list[ExtractedQuestion]:
-    """Send paper page images to Gemini Vision and return structured questions in exact paper order."""
-    if not settings.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-
-    client = genai.Client(
-        api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=25_000),
-    )
+    """Send digital PDF text or page images to Gemini and return structured questions in exact paper order."""
+    client = get_gemini_client(18_000)
     primary_model = settings.GEMINI_EXTRACT_MODEL
     candidate_models = get_candidate_models(primary_model)
     attempts = max(max_retries, len(candidate_models))
 
-    contents: list = [
-        types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-        for img_bytes, mime_type in pages
-    ]
-    contents.append(
-        "Extract all questions from these question paper pages in exact printed order and numbering."
-    )
+    if extracted_text and extracted_text.strip():
+        contents: list = [
+            "Extract all questions from this exam question paper text in exact printed order and numbering.\n\n"
+            f"--- QUESTION PAPER TEXT ---\n{extracted_text.strip()}"
+        ]
+    else:
+        contents = [
+            types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+            for img_bytes, mime_type in pages
+        ]
+        contents.append(
+            "Extract all questions from these question paper pages in exact printed order and numbering."
+        )
 
     last_error: Optional[Exception] = None
     for attempt in range(attempts):
@@ -137,7 +138,7 @@ def extract_questions_with_gemini(
                 error_message=err_str[:500],
             )
 
-            if attempt < attempts - 1:
-                time.sleep(min(2 ** attempt, 4))
+            if attempt > 0 and attempt < attempts - 1:
+                time.sleep(0.35)
 
     raise RuntimeError(f"Gemini extraction failed after {attempts} attempts: {last_error}")

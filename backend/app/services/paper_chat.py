@@ -5,7 +5,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from app.core.config import get_candidate_models, settings
+from app.core.config import get_candidate_models, get_gemini_client, settings
 from app.core.logging import get_logger
 from app.services.telemetry import log_ai_call
 
@@ -51,13 +51,7 @@ def run_paper_chat(
     max_retries: int = 3,
 ) -> PaperChatSchema:
     """Process a conversational user instruction and optionally return updated answers."""
-    if not settings.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-
-    client = genai.Client(
-        api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=20_000),
-    )
+    client = get_gemini_client(15_000)
     primary_model = settings.GEMINI_ANSWER_MODEL
     candidate_models = get_candidate_models(primary_model)
     attempts = max(max_retries, len(candidate_models))
@@ -142,7 +136,7 @@ def run_paper_chat(
                 error_message=err_str[:500],
             )
 
-            if attempt < attempts - 1:
-                time.sleep(min(0.6 * (attempt + 1), 2.0))
+            if attempt > 0 and attempt < attempts - 1:
+                time.sleep(0.35)
 
     raise RuntimeError(f"Paper chat failed after {attempts} attempts: {last_error}")

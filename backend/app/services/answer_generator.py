@@ -4,7 +4,7 @@ from typing import Literal, Optional
 from google import genai
 from google.genai import types
 
-from app.core.config import get_candidate_models, settings
+from app.core.config import get_candidate_models, get_gemini_client, settings
 from app.core.logging import get_logger
 from app.services.telemetry import log_ai_call
 
@@ -61,14 +61,8 @@ def _generate_single_sync(
     user_instruction: str = "",
     max_retries: int = 3,
 ) -> str:
-    """Synchronous Gemini call with fast timeout, model fallback, and telemetry logging."""
-    if not settings.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-
-    client = genai.Client(
-        api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=18_000),
-    )
+    """Synchronous Gemini call with warm connection pooling, fast timeout, and model fallback."""
+    client = get_gemini_client(14_000)
     primary_model = settings.GEMINI_ANSWER_MODEL
     candidate_models = get_candidate_models(primary_model)
     attempts = max(max_retries, len(candidate_models))
@@ -153,8 +147,8 @@ def _generate_single_sync(
                 error_message=err_str[:500],
             )
 
-            if attempt < attempts - 1:
-                time.sleep(min(0.6 * (attempt + 1), 2.0))
+            if attempt > 0 and attempt < attempts - 1:
+                time.sleep(0.35)
 
     raise RuntimeError(f"Answer generation failed for {question.get('id')}: {last_error}")
 
@@ -271,7 +265,7 @@ async def generate_answers_batch(
     job_id: Optional[str],
     trace_id: str,
     user_instruction: str = "",
-    max_concurrency: int = 5,
+    max_concurrency: int = 8,
 ) -> list[tuple[str, str]]:
     """Generate answers for selected questions in parallel for fast response."""
     semaphore = asyncio.Semaphore(max_concurrency)
@@ -304,7 +298,7 @@ async def generate_answers_with_progress(
     job_id: Optional[str],
     trace_id: str,
     user_instruction: str = "",
-    max_concurrency: int = 5,
+    max_concurrency: int = 8,
 ):
     """Async generator yielding (question_id, original_number, answer_md) as parallel tasks finish."""
     semaphore = asyncio.Semaphore(max_concurrency)

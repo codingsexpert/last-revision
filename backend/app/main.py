@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,9 +11,20 @@ from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import TraceIDMiddleware
 from app.core.rate_limit import SlidingWindowRateLimitMiddleware
+from app.services.pdf_engine import shutdown_pdf_engine, warm_pdf_engine
 
 configure_logging(settings.LOG_LEVEL)
 logger = get_logger("app")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    warmup_task = asyncio.create_task(warm_pdf_engine())
+    try:
+        yield
+    finally:
+        warmup_task.cancel()
+        await shutdown_pdf_engine()
 
 
 def create_app() -> FastAPI:
@@ -19,6 +32,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
+        lifespan=lifespan,
     )
 
     app.add_middleware(

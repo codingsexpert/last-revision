@@ -195,6 +195,7 @@ export default function Home() {
           detail: ev.detail,
           completed: ev.completed,
           total: ev.total,
+          duration_ms: ev.duration_ms,
         }),
       }));
     } else if (ev.type === "questions") {
@@ -623,8 +624,8 @@ export default function Home() {
                   Drop a question paper. Chat &amp; print in 2×2.
                 </h1>
                 <p className="mt-1.5 text-xs text-zinc-500">
-                  Streams answers live in English (or Hinglish when you ask) and
-                  packs them into micro A4 sheets.
+                  Converts PDFs & photos into print-ready 2×2 A4 micro sheets in
+                  seconds. Ask follow-ups in English or Hinglish.
                 </p>
               </div>
 
@@ -675,21 +676,26 @@ export default function Home() {
                       )}
 
                       {m.pdf && (
-                        <div className="space-y-3 border-t border-black/[0.06] pt-3">
-                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-500/10 p-3.5">
-                            <div className="flex items-center gap-2.5">
-                              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white">
-                                <Grid2x2 size={16} />
+                        <div className="space-y-3 border-t border-black/[0.06] pt-3.5">
+                          <div className="studio-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5">
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-900 text-white shadow-xs">
+                                <Grid2x2 size={17} />
                               </div>
                               <div>
-                                <div className="text-xs font-semibold text-zinc-900">
-                                  {m.pdf.layout_mode === "2x2_a4"
-                                    ? "2×2 A4 Micro PDF Ready"
-                                    : "A6 Pocket Booklet PDF Ready"}
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-semibold text-zinc-900">
+                                    {m.pdf.layout_mode === "2x2_a4"
+                                      ? "2×2 A4 Micro Sheet PDF"
+                                      : "A6 Pocket Booklet PDF"}
+                                  </span>
+                                  <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    Print-Ready
+                                  </span>
                                 </div>
-                                <div className="text-[11px] text-zinc-600">
+                                <div className="mt-0.5 text-[11px] text-zinc-500">
                                   {m.pdf.sheet_count} A4 sheet(s) ·{" "}
-                                  {m.pdf.mini_page_count} micro-page(s)
+                                  {m.pdf.mini_page_count} vector mini-page(s)
                                 </div>
                               </div>
                             </div>
@@ -733,6 +739,25 @@ export default function Home() {
                               </button>
                             </div>
                           </div>
+
+                          {activePaper && m.id === messages[messages.length - 1]?.id && !busy && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {[
+                                "Hinglish me easy kar do",
+                                "Answers thode aur short kar do",
+                                "Har answer me key formulas add karo",
+                              ].map((quickPrompt) => (
+                                <button
+                                  key={quickPrompt}
+                                  type="button"
+                                  onClick={() => handleSend(quickPrompt)}
+                                  className="rounded-full border border-black/[0.08] bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                                >
+                                  {quickPrompt}
+                                </button>
+                              ))}
+                            </div>
+                          )}
 
                           {m.showPreview && (m.questions || activePaper?.id) && (
                             <SheetPreview

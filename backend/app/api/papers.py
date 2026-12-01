@@ -20,11 +20,37 @@ from app.services.answer_generator import (
 from app.services.extractor import extract_questions_with_gemini
 from app.services.paper_chat import run_paper_chat
 from app.services.pdf_engine import generate_revision_pdf
-from app.services.preprocessor import prepare_paper_images
+from app.services.preprocessor import prepare_paper_images, prepare_paper_input
 from app.services.telemetry import update_pipeline_run
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
 logger = get_logger("papers")
+
+# Short-lived cache so stream-pipeline skips re-downloading newly uploaded files from Supabase Storage.
+_UPLOAD_CACHE: dict[str, tuple[float, bytes]] = {}
+_UPLOAD_CACHE_TTL_S = 300.0
+_UPLOAD_CACHE_MAX = 16
+
+
+def _cache_upload_bytes(paper_id: str, data: bytes) -> None:
+    now = time.monotonic()
+    expired = [k for k, (ts, _) in _UPLOAD_CACHE.items() if now - ts > _UPLOAD_CACHE_TTL_S]
+    for k in expired:
+        _UPLOAD_CACHE.pop(k, None)
+    while len(_UPLOAD_CACHE) >= _UPLOAD_CACHE_MAX:
+        oldest = next(iter(_UPLOAD_CACHE))
+        _UPLOAD_CACHE.pop(oldest, None)
+    _UPLOAD_CACHE[paper_id] = (now, data)
+
+
+def _pop_cached_upload_bytes(paper_id: str) -> Optional[bytes]:
+    entry = _UPLOAD_CACHE.pop(paper_id, None)
+    if not entry:
+        return None
+    ts, data = entry
+    if time.monotonic() - ts > _UPLOAD_CACHE_TTL_S:
+        return None
+    return data
 
 ALLOWED_MIME_TYPES = {
     "application/pdf": "pdf",
@@ -75,21 +101,17 @@ async def upload_paper(
     storage_path = f"uploads/{paper_id}/{safe_name}"
     file_ext = ALLOWED_MIME_TYPES[content_type]
 
-    supabase = get_supabase_client()
-
-    try:
-        supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+    def _upload_storage():
+        return get_supabase_client().storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
             path=storage_path,
             file=file_bytes,
             file_options={"content-type": content_type, "upsert": "false"},
         )
-    except Exception as exc:
-        logger.error("storage_upload_failed", paper_id=paper_id, error=str(exc))
-        raise HTTPException(status_code=502, detail=f"Storage upload failed: {exc}")
 
-    try:
+    def _insert_db():
+        sb = get_supabase_client()
         paper_res = (
-            supabase.table("papers")
+            sb.table("papers")
             .insert(
                 {
                     "id": paper_id,
@@ -105,9 +127,8 @@ async def upload_paper(
             .execute()
         )
         paper_row = paper_res.data[0]
-
         run_res = (
-            supabase.table("pipeline_runs")
+            sb.table("pipeline_runs")
             .insert(
                 {
                     "paper_id": paper_id,
@@ -118,10 +139,18 @@ async def upload_paper(
             )
             .execute()
         )
-        run_row = run_res.data[0]
+        return paper_row, run_res.data[0]
+
+    try:
+        _, (paper_row, run_row) = await asyncio.gather(
+            asyncio.to_thread(_upload_storage),
+            asyncio.to_thread(_insert_db),
+        )
     except Exception as exc:
-        logger.error("db_insert_failed", paper_id=paper_id, error=str(exc))
-        raise HTTPException(status_code=502, detail=f"Database insert failed: {exc}")
+        logger.error("upload_failed", paper_id=paper_id, error=str(exc))
+        raise HTTPException(status_code=502, detail=f"Upload failed: {exc}")
+
+    _cache_upload_bytes(paper_id, file_bytes)
 
     logger.info(
         "paper_uploaded",
@@ -721,23 +750,29 @@ async def stream_paper_pipeline(
         generate_ms = 0
         render_ms = 0
         active_step_id = "extract"
+        def _bg_update_run(**kwargs):
+            return asyncio.create_task(asyncio.to_thread(update_pipeline_run, job_id, **kwargs))
+
         try:
             # Stage 1: Extract text & questions
-            update_pipeline_run(job_id, status="extracting", trace_id=trace_id)
+            _bg_update_run(status="extracting", trace_id=trace_id)
             yield _sse_event({
                 "type": "step",
                 "id": "extract",
                 "state": "active",
                 "label": "Extracting text & question numbering",
-                "detail": "Scanning pages and preserving exact question numbers...",
+                "detail": "Reading document & preserving exact question order...",
             })
             t0 = time.perf_counter()
-            file_bytes = await asyncio.to_thread(
-                supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download,
-                paper["source_file_path"],
-            )
-            pages = await asyncio.to_thread(
-                prepare_paper_images, file_bytes, paper["source_file_type"]
+            file_bytes = _pop_cached_upload_bytes(paper_id)
+            if file_bytes is None:
+                file_bytes = await asyncio.to_thread(
+                    lambda: get_supabase_client()
+                    .storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+                    .download(paper["source_file_path"])
+                )
+            pages, extracted_text, page_count = await asyncio.to_thread(
+                prepare_paper_input, file_bytes, paper["source_file_type"]
             )
             extracted = await asyncio.to_thread(
                 extract_questions_with_gemini,
@@ -745,32 +780,35 @@ async def stream_paper_pipeline(
                 paper_id=paper_id,
                 job_id=job_id,
                 trace_id=trace_id,
+                extracted_text=extracted_text,
             )
 
-            supabase.table("questions").delete().eq("paper_id", paper_id).execute()
-            rows_to_insert = [
-                {
-                    "paper_id": paper_id,
-                    "order_index": idx,
-                    "section": q.section,
-                    "original_number": q.original_number,
-                    "marks": q.marks,
-                    "is_or_choice": q.is_or_choice,
-                    "question_text": q.question_text,
-                    "is_selected": True,
-                }
-                for idx, q in enumerate(extracted)
-            ]
-            inserted = []
-            if rows_to_insert:
-                q_res = supabase.table("questions").insert(rows_to_insert).execute()
-                inserted = q_res.data or []
+            def _save_extracted_questions():
+                sb = get_supabase_client()
+                sb.table("questions").delete().eq("paper_id", paper_id).execute()
+                rows = [
+                    {
+                        "paper_id": paper_id,
+                        "order_index": idx,
+                        "section": q.section,
+                        "original_number": q.original_number,
+                        "marks": q.marks,
+                        "is_or_choice": q.is_or_choice,
+                        "question_text": q.question_text,
+                        "is_selected": True,
+                    }
+                    for idx, q in enumerate(extracted)
+                ]
+                if not rows:
+                    return []
+                return sb.table("questions").insert(rows).execute().data or []
+
+            inserted = await asyncio.to_thread(_save_extracted_questions)
 
             extract_ms = round((time.perf_counter() - t0) * 1000)
-            update_pipeline_run(
-                job_id,
+            _bg_update_run(
                 status="extracted",
-                page_count=len(pages),
+                page_count=page_count,
                 questions_extracted=len(inserted),
                 extract_ms=extract_ms,
             )
@@ -783,24 +821,25 @@ async def stream_paper_pipeline(
                 "id": "extract",
                 "state": "done",
                 "label": "Extracted questions cleanly",
-                "detail": f"{len(inserted)} question(s) from {len(pages)} page(s)",
+                "detail": f"{len(inserted)} question(s) from {page_count} page(s)",
+                "duration_ms": extract_ms,
             })
             yield _sse_event({
                 "type": "questions",
-                "page_count": len(pages),
+                "page_count": page_count,
                 "questions": inserted,
             })
 
-            # Stage 2: Parallel answer generation with live progress
+            # Stage 2: High-concurrency parallel answer generation
             active_step_id = "answers"
-            update_pipeline_run(job_id, status="generating", trace_id=trace_id)
+            _bg_update_run(status="generating", trace_id=trace_id)
             total_q = len(inserted)
             yield _sse_event({
                 "type": "step",
                 "id": "answers",
                 "state": "active",
                 "label": "Generating concise exam answers",
-                "detail": f"Solving {total_q} question(s) in parallel for 2×2 micro sheets...",
+                "detail": f"Solving {total_q} question(s) concurrently...",
                 "completed": 0,
                 "total": total_q,
             })
@@ -817,14 +856,8 @@ async def stream_paper_pipeline(
                 job_id=job_id,
                 trace_id=trace_id,
                 user_instruction=user_instruction,
-                max_concurrency=5,
+                max_concurrency=8,
             ):
-                await asyncio.to_thread(
-                    lambda qid=q_id, md=answer_md: supabase.table("questions")
-                    .update({"answer_md": md})
-                    .eq("id", qid)
-                    .execute()
-                )
                 if q_id in q_map:
                     q_map[q_id]["answer_md"] = answer_md
                 completed_count += 1
@@ -838,21 +871,28 @@ async def stream_paper_pipeline(
                     "total": total_q,
                 })
 
+            # Persist all generated answers to Supabase in one batch upsert
+            if inserted:
+                await asyncio.to_thread(
+                    lambda: supabase.table("questions").upsert(inserted).execute()
+                )
+
             generate_ms = round((time.perf_counter() - t1) * 1000)
-            update_pipeline_run(job_id, status="generated", generate_ms=generate_ms)
+            _bg_update_run(status="generated", generate_ms=generate_ms)
             yield _sse_event({
                 "type": "step",
                 "id": "answers",
                 "state": "done",
                 "label": "Generated all exam answers",
-                "detail": f"{completed_count}/{total_q} answers ready in {generate_ms / 1000:.1f}s",
+                "detail": f"{completed_count}/{total_q} answers ready",
                 "completed": completed_count,
                 "total": total_q,
+                "duration_ms": generate_ms,
             })
 
-            # Stage 3: Micro PDF Rendering
+            # Stage 3: Warm-browser Micro PDF Rendering
             active_step_id = "pdf"
-            update_pipeline_run(job_id, status="rendering", trace_id=trace_id)
+            _bg_update_run(status="rendering", trace_id=trace_id)
             layout_label = "A6 Pocket Booklet" if layout_mode == "a6_booklet" else "2×2 A4 micro PDF"
             yield _sse_event({
                 "type": "step",
@@ -869,24 +909,29 @@ async def stream_paper_pipeline(
                 density=density,
             )
             export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
-            await asyncio.to_thread(
-                lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
-                    path=export_path,
-                    file=pdf_bytes,
-                    file_options={"content-type": "application/pdf", "upsert": "true"},
-                )
-            )
-            await asyncio.to_thread(
-                lambda: supabase.table("papers")
-                .update(
-                    {
-                        "output_pdf_path": export_path,
-                        "layout_mode": layout_mode,
-                        "density": density,
-                    }
-                )
-                .eq("id", paper_id)
-                .execute()
+            await asyncio.gather(
+                asyncio.to_thread(
+                    lambda: get_supabase_client()
+                    .storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+                    .upload(
+                        path=export_path,
+                        file=pdf_bytes,
+                        file_options={"content-type": "application/pdf", "upsert": "true"},
+                    )
+                ),
+                asyncio.to_thread(
+                    lambda: get_supabase_client()
+                    .table("papers")
+                    .update(
+                        {
+                            "output_pdf_path": export_path,
+                            "layout_mode": layout_mode,
+                            "density": density,
+                        }
+                    )
+                    .eq("id", paper_id)
+                    .execute()
+                ),
             )
 
             render_ms = round((time.perf_counter() - t2) * 1000)
@@ -906,6 +951,7 @@ async def stream_paper_pipeline(
                 "state": "done",
                 "label": "Micro revision PDF ready",
                 "detail": f"{sheet_count} A4 sheet(s) · {mini_page_count} mini-pages",
+                "duration_ms": render_ms,
             })
             yield _sse_event({
                 "type": "pdf_ready",
@@ -1008,6 +1054,7 @@ async def chat_stream_with_paper(
                 "label": "Reviewing instructions & revision notes",
                 "detail": "Analyzing your prompt against the question paper...",
             })
+            t_chat = time.perf_counter()
             chat_result = await asyncio.to_thread(
                 run_paper_chat,
                 message=user_msg,
@@ -1018,30 +1065,33 @@ async def chat_stream_with_paper(
                 trace_id=trace_id,
             )
 
-            updated_ids: list[str] = []
             now_iso = datetime.now(timezone.utc).isoformat()
+            update_map: dict[str, str] = {}
             for upd in chat_result.updates:
                 if upd.question_id in valid_ids and upd.answer_md.strip():
-                    supabase.table("questions").update(
-                        {"answer_md": upd.answer_md.strip(), "updated_at": now_iso}
-                    ).eq("id", upd.question_id).execute()
-                    updated_ids.append(upd.question_id)
+                    update_map[upd.question_id] = upd.answer_md.strip()
 
-            refreshed_res = (
-                supabase.table("questions")
-                .select("*")
-                .eq("paper_id", paper_id)
-                .order("order_index")
-                .execute()
-            )
-            refreshed = refreshed_res.data or []
+            updated_ids = list(update_map.keys())
+            refreshed = [
+                {**q, "answer_md": update_map[q["id"]], "updated_at": now_iso}
+                if q["id"] in update_map
+                else q
+                for q in questions
+            ]
 
+            if update_map:
+                await asyncio.to_thread(
+                    lambda: supabase.table("questions").upsert(refreshed).execute()
+                )
+
+            chat_ms = round((time.perf_counter() - t_chat) * 1000)
             yield _sse_event({
                 "type": "step",
                 "id": "chat",
                 "state": "done",
                 "label": "Updated revision notes" if updated_ids else "Prepared response",
                 "detail": f"Updated {len(updated_ids)} answer(s)" if updated_ids else "No PDF changes required",
+                "duration_ms": chat_ms,
             })
             yield _sse_event({
                 "type": "chat_reply",
@@ -1068,24 +1118,29 @@ async def chat_stream_with_paper(
                     density=density,
                 )
                 export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
-                await asyncio.to_thread(
-                    lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
-                        path=export_path,
-                        file=pdf_bytes,
-                        file_options={"content-type": "application/pdf", "upsert": "true"},
-                    )
-                )
-                await asyncio.to_thread(
-                    lambda: supabase.table("papers")
-                    .update(
-                        {
-                            "output_pdf_path": export_path,
-                            "layout_mode": layout_mode,
-                            "density": density,
-                        }
-                    )
-                    .eq("id", paper_id)
-                    .execute()
+                await asyncio.gather(
+                    asyncio.to_thread(
+                        lambda: get_supabase_client()
+                        .storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+                        .upload(
+                            path=export_path,
+                            file=pdf_bytes,
+                            file_options={"content-type": "application/pdf", "upsert": "true"},
+                        )
+                    ),
+                    asyncio.to_thread(
+                        lambda: get_supabase_client()
+                        .table("papers")
+                        .update(
+                            {
+                                "output_pdf_path": export_path,
+                                "layout_mode": layout_mode,
+                                "density": density,
+                            }
+                        )
+                        .eq("id", paper_id)
+                        .execute()
+                    ),
                 )
                 render_ms = round((time.perf_counter() - t_render) * 1000)
                 yield _sse_event({
@@ -1094,6 +1149,7 @@ async def chat_stream_with_paper(
                     "state": "done",
                     "label": "Updated Micro PDF ready",
                     "detail": f"{sheet_count} A4 sheet(s) · {mini_page_count} mini-pages",
+                    "duration_ms": render_ms,
                 })
                 yield _sse_event({
                     "type": "pdf_ready",

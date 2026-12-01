@@ -1,4 +1,4 @@
-from functools import lru_cache
+import threading
 from supabase import Client, create_client
 
 from app.core.config import settings
@@ -6,13 +6,18 @@ from app.core.logging import get_logger
 
 logger = get_logger("supabase")
 
+_thread_local = threading.local()
 
-@lru_cache(maxsize=1)
+
 def get_supabase_client() -> Client:
-    """Return a cached Supabase client initialized with the service role key."""
+    """Return a thread-local cached Supabase client so worker threads never contend on one HTTP/2 pool."""
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
         raise RuntimeError("Supabase URL or Service Role Key is not configured.")
-    return create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    client: Client | None = getattr(_thread_local, "client", None)
+    if client is None:
+        client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+        _thread_local.client = client
+    return client
 
 
 def check_supabase_health() -> dict:

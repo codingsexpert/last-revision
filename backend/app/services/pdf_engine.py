@@ -1,13 +1,65 @@
+import asyncio
 import html
 import re
-from typing import Literal
+from typing import Literal, Optional
 import markdown
 import pymupdf
-from playwright.async_api import async_playwright
+from playwright.async_api import Browser, Playwright, async_playwright
 
 from app.core.logging import get_logger
 
 logger = get_logger("pdf_engine")
+
+_pw_lock: Optional[asyncio.Lock] = None
+_pw_instance: Optional[Playwright] = None
+_pw_browser: Optional[Browser] = None
+
+
+def _get_pw_lock() -> asyncio.Lock:
+    global _pw_lock
+    if _pw_lock is None:
+        _pw_lock = asyncio.Lock()
+    return _pw_lock
+
+
+async def _get_warm_browser() -> Browser:
+    """Return a warm singleton Chromium browser so PDF rendering skips cold launch latency."""
+    global _pw_instance, _pw_browser
+    async with _get_pw_lock():
+        if _pw_browser is not None and _pw_browser.is_connected():
+            return _pw_browser
+        if _pw_instance is None:
+            _pw_instance = await async_playwright().start()
+        _pw_browser = await _pw_instance.chromium.launch(
+            args=["--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox"]
+        )
+        return _pw_browser
+
+
+async def warm_pdf_engine() -> None:
+    """Pre-launch the singleton Chromium browser in background at startup."""
+    try:
+        await _get_warm_browser()
+        logger.info("pdf_engine_warmed")
+    except Exception as exc:
+        logger.warning("pdf_engine_warmup_failed", error=str(exc))
+
+
+async def shutdown_pdf_engine() -> None:
+    """Cleanly close the singleton Chromium browser and Playwright driver."""
+    global _pw_instance, _pw_browser
+    if _pw_browser is not None:
+        try:
+            await _pw_browser.close()
+        except Exception:
+            pass
+        _pw_browser = None
+    if _pw_instance is not None:
+        try:
+            await _pw_instance.stop()
+        except Exception:
+            pass
+        _pw_instance = None
 
 # Logical A4 page CSS designed to match crisp 4-up revision sheets when scaled 50% into 2x2 A4.
 # At 50% scale: 14pt logical font -> 7pt physical print (razor sharp and super readable).
@@ -276,18 +328,18 @@ async def generate_revision_pdf(
 </body>
 </html>"""
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch()
-        try:
-            page = await browser.new_page()
-            await page.set_content(logical_html, wait_until="load")
-            logical_pdf_bytes = await page.pdf(
-                format="A4",
-                print_background=True,
-                prefer_css_page_size=True,
-            )
-        finally:
-            await browser.close()
+    browser = await _get_warm_browser()
+    context = await browser.new_context()
+    try:
+        page = await context.new_page()
+        await page.set_content(logical_html, wait_until="domcontentloaded")
+        logical_pdf_bytes = await page.pdf(
+            format="A4",
+            print_background=True,
+            prefer_css_page_size=True,
+        )
+    finally:
+        await context.close()
 
     pdf_bytes, sheet_count, total_pages = _impose_vector_4up(
         logical_pdf_bytes, layout_mode

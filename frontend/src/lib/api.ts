@@ -287,6 +287,7 @@ export type StreamStepEvent = {
   detail?: string;
   completed?: number;
   total?: number;
+  duration_ms?: number;
 };
 
 export type StreamEvent =
