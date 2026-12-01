@@ -54,27 +54,34 @@ def log_ai_call(
         http_status=http_status,
     )
 
+    payload = {
+        "job_id": job_id,
+        "paper_id": paper_id,
+        "trace_id": trace_id,
+        "stage": stage,
+        "model_name": model_name,
+        "prompt_version": prompt_version,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+        "estimated_cost_usd": estimated_cost,
+        "latency_ms": latency_ms,
+        "retry_count": retry_count,
+        "http_status": http_status,
+        "error_message": error_message,
+    }
     try:
         supabase = get_supabase_client()
-        supabase.table("ai_call_logs").insert(
-            {
-                "job_id": job_id,
-                "paper_id": paper_id,
-                "trace_id": trace_id,
-                "stage": stage,
-                "model_name": model_name,
-                "prompt_version": prompt_version,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": total_tokens,
-                "estimated_cost_usd": estimated_cost,
-                "latency_ms": latency_ms,
-                "retry_count": retry_count,
-                "http_status": http_status,
-                "error_message": error_message,
-            }
-        ).execute()
+        supabase.table("ai_call_logs").insert(payload).execute()
     except Exception as exc:
+        if stage == "chat" and "ai_call_logs_stage_check" in str(exc):
+            try:
+                payload["stage"] = "regenerate"
+                supabase.table("ai_call_logs").insert(payload).execute()
+                return
+            except Exception as inner_exc:
+                logger.warning("ai_call_log_insert_failed", error=str(inner_exc))
+                return
         logger.warning("ai_call_log_insert_failed", error=str(exc))
 
 

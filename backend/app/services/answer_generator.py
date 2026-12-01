@@ -4,7 +4,7 @@ from typing import Literal, Optional
 from google import genai
 from google.genai import types
 
-from app.core.config import settings
+from app.core.config import get_candidate_models, settings
 from app.core.logging import get_logger
 from app.services.telemetry import log_ai_call
 
@@ -64,11 +64,13 @@ def _generate_single_sync(
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    client = genai.Client(
+        api_key=settings.GEMINI_API_KEY,
+        http_options=types.HttpOptions(timeout=25_000),
+    )
     primary_model = settings.GEMINI_ANSWER_MODEL
-    candidate_models = [primary_model] + [
-        m for m in ("gemini-3.7-flash", "gemini-3.5-flash") if m != primary_model
-    ]
+    candidate_models = get_candidate_models(primary_model)
+    attempts = max(max_retries, len(candidate_models))
 
     marks_guide = build_marks_instruction(question.get("marks"), exam_mode, subject)
     extra_instruction = ""
@@ -91,7 +93,7 @@ def _generate_single_sync(
     )
 
     last_error: Optional[Exception] = None
-    for attempt in range(max_retries):
+    for attempt in range(attempts):
         model_name = candidate_models[min(attempt, len(candidate_models) - 1)]
         start = time.perf_counter()
         try:
@@ -145,8 +147,8 @@ def _generate_single_sync(
                 error_message=err_str[:500],
             )
 
-            if attempt < max_retries - 1:
-                time.sleep(2 ** (attempt + 1))
+            if attempt < attempts - 1:
+                time.sleep(min(2 ** attempt, 4))
 
     raise RuntimeError(f"Answer generation failed for {question.get('id')}: {last_error}")
 

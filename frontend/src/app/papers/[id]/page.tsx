@@ -8,6 +8,7 @@ import {
   BookOpen,
   Download,
   Grid2x2,
+  MessageSquare,
   RefreshCw,
   Wand2,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import {
   type QuestionRecord,
 } from "@/lib/api";
 import { AnswerRenderer } from "@/components/AnswerRenderer";
+import { PaperChatPanel } from "@/components/PaperChatPanel";
 import { SheetPreview } from "@/components/SheetPreview";
 
 function PaperReviewContent() {
@@ -40,6 +42,7 @@ function PaperReviewContent() {
   >(null);
   const [exportInfo, setExportInfo] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"editor" | "preview">("editor");
+  const [chatOpen, setChatOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -257,6 +260,18 @@ function PaperReviewContent() {
 
           <div className="flex flex-wrap items-center gap-2">
             <button
+              onClick={() => setChatOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                chatOpen
+                  ? "studio-btn-primary"
+                  : "studio-btn-secondary"
+              }`}
+            >
+              <MessageSquare size={12} />
+              AI Chat
+            </button>
+
+            <button
               onClick={handleExtract}
               disabled={extracting || generating || loading}
               className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-45"
@@ -315,7 +330,11 @@ function PaperReviewContent() {
         </header>
       </div>
 
-      <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-6">
+      <main
+        className={`mx-auto px-4 py-8 sm:px-6 ${
+          chatOpen && questions.length > 0 ? "max-w-7xl" : "max-w-5xl"
+        } space-y-5`}
+      >
         {error && (
           <div className="rounded-xl bg-rose-500/10 p-4 text-xs text-rose-700 shadow-[0_0_0_1px_rgba(239,68,68,0.2)]">
             {error}
@@ -370,13 +389,20 @@ function PaperReviewContent() {
               paper in its exact original sequence and numbering.
             </p>
           </div>
-        ) : viewMode === "preview" ? (
-          <SheetPreview
-            questions={questions}
-            layoutMode={paper?.layout_mode || "2x2_a4"}
-          />
         ) : (
-          <section className="studio-window overflow-hidden rounded-2xl">
+          <div
+            className={`grid gap-6 ${
+              chatOpen ? "lg:grid-cols-[minmax(0,1fr)_360px]" : ""
+            }`}
+          >
+            <div>
+              {viewMode === "preview" ? (
+                <SheetPreview
+                  questions={questions}
+                  layoutMode={paper?.layout_mode || "2x2_a4"}
+                />
+              ) : (
+                <section className="studio-window overflow-hidden rounded-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] bg-white/75 px-6 py-4">
               <div>
                 <h2 className="text-sm font-semibold text-zinc-900">
@@ -585,6 +611,17 @@ function PaperReviewContent() {
               })}
             </div>
           </section>
+              )}
+            </div>
+
+            {chatOpen && (
+              <PaperChatPanel
+                paperId={paperId}
+                onQuestionsUpdated={(updatedList) => setQuestions(updatedList)}
+                onClose={() => setChatOpen(false)}
+              />
+            )}
+          </div>
         )}
       </main>
     </div>

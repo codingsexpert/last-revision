@@ -14,6 +14,7 @@ RATE_LIMITED_SUFFIXES = (
     "/generate-answers",
     "/export-pdf",
     "/regenerate",
+    "/chat",
 )
 
 

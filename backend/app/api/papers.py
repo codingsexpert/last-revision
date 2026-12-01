@@ -1,3 +1,5 @@
+import asyncio
+from datetime import datetime, timezone
 import re
 import time
 import uuid
@@ -11,6 +13,7 @@ from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
 from app.services.answer_generator import generate_answers_batch
 from app.services.extractor import extract_questions_with_gemini
+from app.services.paper_chat import run_paper_chat
 from app.services.pdf_engine import generate_revision_pdf
 from app.services.preprocessor import prepare_paper_images
 from app.services.telemetry import update_pipeline_run
@@ -528,4 +531,96 @@ async def download_paper_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+class ChatMessageItem(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class PaperChatRequest(BaseModel):
+    message: str
+    history: list[ChatMessageItem] = []
+
+
+@router.post("/{paper_id}/chat")
+async def chat_with_paper(
+    paper_id: str,
+    payload: PaperChatRequest,
+    request: Request,
+):
+    """ChatGPT-style conversational assistant to ask doubts or edit answers (English / Hinglish)."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    user_msg = payload.message.strip()
+    if not user_msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    supabase = get_supabase_client()
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    q_res = (
+        supabase.table("questions")
+        .select("*")
+        .eq("paper_id", paper_id)
+        .order("order_index")
+        .execute()
+    )
+    questions = q_res.data or []
+    valid_ids = {q["id"] for q in questions}
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+
+    try:
+        chat_result = await asyncio.to_thread(
+            run_paper_chat,
+            message=user_msg,
+            history=[m.model_dump() for m in payload.history],
+            paper=paper,
+            questions=questions,
+            job_id=job_id,
+            trace_id=trace_id,
+        )
+
+        updated_ids: list[str] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for upd in chat_result.updates:
+            if upd.question_id in valid_ids and upd.answer_md.strip():
+                supabase.table("questions").update(
+                    {"answer_md": upd.answer_md.strip(), "updated_at": now_iso}
+                ).eq("id", upd.question_id).execute()
+                updated_ids.append(upd.question_id)
+
+        refreshed = (
+            supabase.table("questions")
+            .select("*")
+            .eq("paper_id", paper_id)
+            .order("order_index")
+            .execute()
+        )
+
+        logger.info(
+            "paper_chat_completed",
+            paper_id=paper_id,
+            updated_count=len(updated_ids),
+        )
+
+        return {
+            "reply": chat_result.reply,
+            "updated_question_ids": updated_ids,
+            "questions": refreshed.data or [],
+            "trace_id": trace_id,
+        }
+    except Exception as exc:
+        logger.error("paper_chat_failed", paper_id=paper_id, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Chat failed: {exc}")
 

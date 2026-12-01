@@ -237,6 +237,36 @@ export function getPdfDownloadUrl(downloadPath: string): string {
   return `${API_BASE_URL}${downloadPath}`;
 }
 
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+  updatedCount?: number;
+}
+
+export interface PaperChatResponse {
+  reply: string;
+  updated_question_ids: string[];
+  questions: QuestionRecord[];
+  trace_id: string;
+}
+
+export async function sendPaperChat(
+  paperId: string,
+  message: string,
+  history: Array<{ role: "user" | "assistant"; content: string }>
+): Promise<PaperChatResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/papers/${paperId}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, history }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Chat failed (${res.status})`);
+  }
+  return data;
+}
+
 export interface ObservabilitySummary {
   pipeline_metrics: {
     total_runs: number;

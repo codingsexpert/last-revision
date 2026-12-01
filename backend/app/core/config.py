@@ -21,8 +21,8 @@ class Settings(BaseSettings):
     SUPABASE_STORAGE_BUCKET: str = "question-papers"
 
     GEMINI_API_KEY: str = ""
-    GEMINI_EXTRACT_MODEL: str = "gemini-3.8-flash"
-    GEMINI_ANSWER_MODEL: str = "gemini-3.8-flash"
+    GEMINI_EXTRACT_MODEL: str = "gemini-3.5-flash"
+    GEMINI_ANSWER_MODEL: str = "gemini-3.5-flash"
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_ENV_PATH),
@@ -32,3 +32,16 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+FALLBACK_GEMINI_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.7-flash",
+)
+
+
+def get_candidate_models(primary: str) -> list[str]:
+    """Return primary model followed by ordered fallback Gemini models."""
+    return [primary] + [m for m in FALLBACK_GEMINI_MODELS if m != primary]
