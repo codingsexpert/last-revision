@@ -1,8 +1,15 @@
 @import "tailwindcss";
 
 :root {
-  --background: #060914;
-  --foreground: #f8fafc;
+  --background: #f6f5f4;
+  --foreground: #1c1c1e;
+  --ss-canvas: #f6f5f4;
+  --ss-well: #efeeec;
+  --ss-surface: #ffffff;
+  --ss-text-strong: #1c1c1e;
+  --ss-text: #52525b;
+  --ss-text-faint: #8e8e93;
+  --ss-accent: #0a6de6;
 }
 
 @theme inline {
@@ -18,94 +25,127 @@ body {
   font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   min-height: 100vh;
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Luminous atmospheric backdrop for liquid glass */
-.liquid-bg {
-  background-color: #060914;
+/* Stageshow warm studio canvas with subtle alabaster-lavender & peach light fields */
+.studio-bg {
+  background-color: #f6f5f4;
   background-image:
-    radial-gradient(circle at 12% 14%, rgba(56, 189, 248, 0.22) 0%, transparent 42%),
-    radial-gradient(circle at 86% 18%, rgba(168, 85, 247, 0.22) 0%, transparent 44%),
-    radial-gradient(circle at 52% 88%, rgba(16, 185, 129, 0.16) 0%, transparent 48%),
-    radial-gradient(circle at 80% 75%, rgba(59, 130, 246, 0.16) 0%, transparent 40%);
+    radial-gradient(50% 45% at 15% 6%, rgba(196, 181, 253, 0.22) 0%, transparent 70%),
+    radial-gradient(45% 45% at 88% 10%, rgba(186, 230, 253, 0.28) 0%, transparent 70%),
+    radial-gradient(55% 45% at 55% 96%, rgba(254, 215, 170, 0.22) 0%, transparent 70%);
   background-attachment: fixed;
 }
 
-/* Primary frosted liquid glass surface */
-.glass-panel {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.10) 0%,
-    rgba(255, 255, 255, 0.04) 55%,
-    rgba(255, 255, 255, 0.07) 100%
-  );
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+/* Frosted Stageshow navigation pill */
+.studio-nav {
+  background: rgba(255, 255, 255, 0.80);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
   box-shadow:
-    0 24px 60px -15px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
-    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05);
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 8px 24px -8px rgba(50, 50, 93, 0.10),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.9);
 }
 
-/* Nested subtle glass card */
-.glass-card {
-  background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.08) 0%,
-    rgba(255, 255, 255, 0.03) 100%
-  );
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+/* Primary desktop window / studio panel */
+.studio-window {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
   box-shadow:
-    0 12px 32px -10px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.20);
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 20px 48px -16px rgba(50, 50, 93, 0.14),
+    0 4px 12px -4px rgba(0, 0, 0, 0.04),
+    inset 0 1px 0 0 rgba(255, 255, 255, 1);
 }
 
-/* Glass form controls */
-.glass-input {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  color: #f8fafc;
-  backdrop-filter: blur(12px);
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+/* Quiet nested card inside a studio window */
+.studio-card {
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
-.glass-input::placeholder {
-  color: rgba(203, 213, 225, 0.5);
+/* Recessed well / dropzone / answer surface */
+.studio-well {
+  background: #f6f5f4;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.055);
 }
 
-.glass-input:focus {
+/* Stageshow tactile segmented control track */
+.studio-segmented {
+  background: rgba(0, 0, 0, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+
+.studio-segment-active {
+  background: #ffffff;
+  color: #1c1c1e;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+/* Clean hairline input */
+.studio-input {
+  background: #ffffff;
+  color: #1c1c1e;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.11);
+  transition: box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.studio-input::placeholder {
+  color: #9ca3af;
+}
+
+.studio-input:focus {
   outline: none;
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(56, 189, 248, 0.65);
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
-}
-
-.glass-input option {
-  background-color: #0f172a;
-  color: #f8fafc;
-}
-
-/* Specular primary liquid button */
-.btn-liquid {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.92), rgba(99, 102, 241, 0.92));
-  border: 1px solid rgba(255, 255, 255, 0.35);
   box-shadow:
-    0 10px 30px -8px rgba(56, 189, 248, 0.45),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.45);
-  transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease;
+    0 0 0 1px #0a6de6,
+    0 0 0 3px rgba(10, 109, 230, 0.14);
 }
 
-.btn-liquid:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
+/* Tactile primary push button (Stageshow craft) */
+.studio-btn-primary {
+  background: #18181b;
+  color: #ffffff;
   box-shadow:
-    0 16px 36px -8px rgba(56, 189, 248, 0.58),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
-.btn-liquid:active:not(:disabled) {
-  transform: translateY(0);
+.studio-btn-primary:hover:not(:disabled) {
+  background: #27272a;
+  transform: translateY(-0.5px);
+}
+
+.studio-btn-accent {
+  background: #0a6de6;
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(10, 109, 230, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.studio-btn-accent:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
+}
+
+.studio-btn-secondary {
+  background: #ffffff;
+  color: #262628;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.09),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: background-color 0.15s ease;
+}
+
+.studio-btn-secondary:hover:not(:disabled) {
+  background: #f9f9fb;
 }

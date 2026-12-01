@@ -4,6 +4,14 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  ArrowLeft,
+  BookOpen,
+  Download,
+  Grid2x2,
+  RefreshCw,
+  Wand2,
+} from "lucide-react";
+import {
   bulkSelectQuestions,
   exportPaperPdf,
   extractPaperQuestions,
@@ -219,28 +227,29 @@ function PaperReviewContent() {
   const latestStatus = paper?.pipeline_runs?.[0]?.status || "uploaded";
 
   return (
-    <div className="liquid-bg min-h-screen text-slate-100">
-      <div className="sticky top-0 z-30 px-4 pt-4 sm:px-6">
-        <header className="glass-panel mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
+    <div className="studio-bg min-h-screen text-zinc-900">
+      <div className="sticky top-0 z-30 px-4 pt-3.5 sm:px-6">
+        <header className="studio-nav mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
           <div className="flex items-center gap-3">
             <Link
               href="/"
-              className="glass-card rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15 hover:text-white"
+              className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
-              ← Back
+              <ArrowLeft size={13} />
+              Back
             </Link>
             <div>
-              <h1 className="text-sm font-semibold text-white sm:text-base">
+              <h1 className="text-sm font-semibold text-zinc-900 sm:text-base">
                 {paper ? paper.title : "Loading Paper..."}
               </h1>
               {paper && (
-                <p className="text-[11px] text-slate-300/80">
+                <p className="text-[11px] text-zinc-500">
                   {paper.subject} · {paper.exam_mode} ·{" "}
                   {paper.layout_mode === "2x2_a4"
                     ? "2×2 A4 Sheet"
                     : "A6 Pocket Booklet"}{" "}
                   · Status:{" "}
-                  <strong className="text-cyan-300">{latestStatus}</strong>
+                  <strong className="text-[#0a6de6]">{latestStatus}</strong>
                 </p>
               )}
             </div>
@@ -250,8 +259,12 @@ function PaperReviewContent() {
             <button
               onClick={handleExtract}
               disabled={extracting || generating || loading}
-              className="glass-card rounded-xl px-3.5 py-2 text-xs font-medium text-white transition hover:bg-white/15 disabled:opacity-45"
+              className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-45"
             >
+              <RefreshCw
+                size={12}
+                className={extracting ? "animate-spin" : ""}
+              />
               {extracting
                 ? "Extracting..."
                 : questions.length > 0
@@ -263,8 +276,9 @@ function PaperReviewContent() {
               <button
                 onClick={handleGenerateAnswers}
                 disabled={generating || extracting || selectedCount === 0}
-                className="btn-liquid rounded-xl px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-45"
+                className="studio-btn-accent inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-45"
               >
+                <Wand2 size={13} />
                 {generating
                   ? "Generating Answers..."
                   : answeredCount > 0
@@ -278,20 +292,22 @@ function PaperReviewContent() {
                 <button
                   onClick={() => handleExportPdf("2x2_a4")}
                   disabled={exportingMode !== null}
-                  className="rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-45"
+                  className="studio-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
+                  <Download size={13} />
                   {exportingMode === "2x2_a4"
                     ? "Rendering 2×2..."
-                    : "Export 2×2 A4 PDF"}
+                    : "Export 2×2 A4"}
                 </button>
                 <button
                   onClick={() => handleExportPdf("a6_booklet")}
                   disabled={exportingMode !== null}
-                  className="rounded-xl border border-indigo-400/40 bg-indigo-500/20 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/30 disabled:opacity-45"
+                  className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
+                  <BookOpen size={13} />
                   {exportingMode === "a6_booklet"
                     ? "Rendering Booklet..."
-                    : "Export A6 Booklet"}
+                    : "A6 Booklet"}
                 </button>
               </>
             )}
@@ -301,38 +317,39 @@ function PaperReviewContent() {
 
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-6">
         {error && (
-          <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 p-4 text-xs text-rose-200">
+          <div className="rounded-xl bg-rose-500/10 p-4 text-xs text-rose-700 shadow-[0_0_0_1px_rgba(239,68,68,0.2)]">
             {error}
           </div>
         )}
 
         {exportInfo && (
-          <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/15 p-4 text-xs text-emerald-200">
+          <div className="rounded-xl bg-emerald-500/10 p-4 text-xs text-emerald-800 shadow-[0_0_0_1px_rgba(34,197,94,0.22)]">
             {exportInfo}
           </div>
         )}
 
         {questions.length > 0 && (
           <div className="flex items-center justify-between">
-            <div className="glass-panel inline-flex rounded-2xl p-1 text-xs">
+            <div className="studio-segmented inline-flex rounded-xl p-1 text-xs">
               <button
                 onClick={() => setViewMode("editor")}
-                className={`rounded-xl px-3.5 py-1.5 font-medium transition ${
+                className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
                   viewMode === "editor"
-                    ? "bg-white/20 text-white shadow-inner"
-                    : "text-slate-300 hover:text-white"
+                    ? "studio-segment-active"
+                    : "text-zinc-500 hover:text-zinc-900"
                 }`}
               >
                 Questions &amp; Answers ({answeredCount}/{selectedCount})
               </button>
               <button
                 onClick={() => setViewMode("preview")}
-                className={`rounded-xl px-3.5 py-1.5 font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition ${
                   viewMode === "preview"
-                    ? "bg-white/20 text-white shadow-inner"
-                    : "text-slate-300 hover:text-white"
+                    ? "studio-segment-active"
+                    : "text-zinc-500 hover:text-zinc-900"
                 }`}
               >
+                <Grid2x2 size={13} />
                 Live 2×2 Sheet Preview
               </button>
             </div>
@@ -340,15 +357,15 @@ function PaperReviewContent() {
         )}
 
         {loading ? (
-          <div className="glass-panel rounded-3xl p-8 text-center text-sm text-slate-300">
+          <div className="studio-window rounded-2xl p-8 text-center text-sm text-zinc-500">
             Loading paper details...
           </div>
         ) : questions.length === 0 ? (
-          <div className="glass-panel rounded-3xl p-10 text-center">
-            <h2 className="text-base font-semibold text-white">
+          <div className="studio-window rounded-2xl p-10 text-center">
+            <h2 className="text-base font-semibold text-zinc-900">
               Ready to Extract Questions
             </h2>
-            <p className="mt-1 text-xs text-slate-300">
+            <p className="mt-1 text-xs text-zinc-500">
               Click <strong>Extract Questions (AI)</strong> above to parse this
               paper in its exact original sequence and numbering.
             </p>
@@ -359,14 +376,14 @@ function PaperReviewContent() {
             layoutMode={paper?.layout_mode || "2x2_a4"}
           />
         ) : (
-          <section className="glass-panel rounded-3xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+          <section className="studio-window overflow-hidden rounded-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] bg-white/75 px-6 py-4">
               <div>
-                <h2 className="text-sm font-semibold text-white">
+                <h2 className="text-sm font-semibold text-zinc-900">
                   Paper-Sync Question &amp; Answer Studio ({selectedCount} of{" "}
                   {questions.length} selected)
                 </h2>
-                <p className="text-xs text-slate-300/80">
+                <p className="text-xs text-zinc-500">
                   Review, filter, edit, shorten, or regenerate answers before
                   exporting.
                 </p>
@@ -374,20 +391,20 @@ function PaperReviewContent() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => handleBulkSelect(true)}
-                  className="glass-card rounded-lg px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-white/15"
+                  className="studio-btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
                   Select All
                 </button>
                 <button
                   onClick={() => handleBulkSelect(false)}
-                  className="glass-card rounded-lg px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-white/15"
+                  className="studio-btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
                   Deselect All
                 </button>
               </div>
             </div>
 
-            <div className="mt-4 space-y-4">
+            <div className="space-y-4 p-6">
               {questions.map((q, index) => {
                 const prevSection =
                   index > 0 ? questions[index - 1].section : null;
@@ -398,14 +415,14 @@ function PaperReviewContent() {
                 return (
                   <div key={q.id}>
                     {showSectionHeader && (
-                      <div className="mb-2 mt-4 rounded-xl border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-cyan-200">
+                      <div className="mb-2 mt-4 rounded-lg bg-black/[0.045] px-3.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-700">
                         {q.section}
                       </div>
                     )}
 
                     <div
-                      className={`glass-card rounded-2xl p-4 transition ${
-                        q.is_selected ? "opacity-100" : "opacity-50"
+                      className={`studio-card rounded-xl p-4 transition ${
+                        q.is_selected ? "opacity-100" : "opacity-55"
                       }`}
                     >
                       <div className="flex items-start gap-3">
@@ -413,22 +430,22 @@ function PaperReviewContent() {
                           type="checkbox"
                           checked={q.is_selected}
                           onChange={() => handleToggleSelect(q)}
-                          className="mt-1 h-4 w-4 rounded border-white/30 bg-white/10 accent-cyan-400"
+                          className="mt-1 h-4 w-4 rounded border-zinc-300 accent-[#0a6de6]"
                         />
 
                         <div className="flex-1 space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-lg bg-gradient-to-r from-cyan-400 to-indigo-400 px-2.5 py-0.5 text-xs font-bold text-slate-950">
+                              <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-xs font-bold text-white">
                                 {q.original_number}
                               </span>
                               {q.is_or_choice && (
-                                <span className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+                                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
                                   OR
                                 </span>
                               )}
                               {q.marks != null && (
-                                <span className="rounded-lg border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-slate-200">
+                                <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-[11px] font-medium text-zinc-600">
                                   {q.marks} Marks
                                 </span>
                               )}
@@ -437,7 +454,7 @@ function PaperReviewContent() {
                             {!isEditing && (
                               <button
                                 onClick={() => startEdit(q)}
-                                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/15 hover:text-white"
+                                className="studio-btn-secondary rounded-md px-2.5 py-1 text-[11px] font-medium"
                               >
                                 Edit Q
                               </button>
@@ -450,7 +467,7 @@ function PaperReviewContent() {
                                 rows={3}
                                 value={editText}
                                 onChange={(e) => setEditText(e.target.value)}
-                                className="glass-input w-full rounded-xl p-2.5 text-xs"
+                                className="studio-input w-full rounded-lg p-2.5 text-xs"
                               />
                               <div className="flex items-center gap-2">
                                 <input
@@ -458,33 +475,33 @@ function PaperReviewContent() {
                                   value={editMarks}
                                   onChange={(e) => setEditMarks(e.target.value)}
                                   placeholder="Marks"
-                                  className="glass-input w-24 rounded-xl px-2.5 py-1 text-xs"
+                                  className="studio-input w-24 rounded-lg px-2.5 py-1 text-xs"
                                 />
                                 <button
                                   onClick={() => saveEdit(q.id)}
                                   disabled={savingId === q.id}
-                                  className="btn-liquid rounded-lg px-3 py-1 text-xs font-semibold text-slate-950"
+                                  className="studio-btn-primary rounded-md px-3 py-1 text-xs font-semibold"
                                 >
                                   {savingId === q.id ? "Saving..." : "Save"}
                                 </button>
                                 <button
                                   onClick={() => setEditingId(null)}
-                                  className="glass-card rounded-lg px-3 py-1 text-xs text-slate-300"
+                                  className="studio-btn-secondary rounded-md px-3 py-1 text-xs"
                                 >
                                   Cancel
                                 </button>
                               </div>
                             </div>
                           ) : (
-                            <p className="whitespace-pre-wrap text-xs font-medium leading-relaxed text-slate-100">
+                            <p className="whitespace-pre-wrap text-xs font-medium leading-relaxed text-zinc-900">
                               {q.question_text}
                             </p>
                           )}
 
                           {q.answer_md && (
-                            <div className="mt-3 rounded-xl border border-white/10 bg-black/25 p-3.5">
-                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
-                                <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300/90">
+                            <div className="studio-well mt-3 rounded-xl p-3.5">
+                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-2">
+                                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                                   Generated Answer
                                 </span>
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -493,7 +510,7 @@ function PaperReviewContent() {
                                       handleRegenerate(q.id, "shorten")
                                     }
                                     disabled={regenId === q.id}
-                                    className="rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/15 disabled:opacity-50"
+                                    className="studio-btn-secondary rounded-md px-2 py-0.5 text-[11px] disabled:opacity-50"
                                   >
                                     {regenId === q.id ? "..." : "Shorten"}
                                   </button>
@@ -502,7 +519,7 @@ function PaperReviewContent() {
                                       handleRegenerate(q.id, "simplify")
                                     }
                                     disabled={regenId === q.id}
-                                    className="rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/15 disabled:opacity-50"
+                                    className="studio-btn-secondary rounded-md px-2 py-0.5 text-[11px] disabled:opacity-50"
                                   >
                                     Simplify
                                   </button>
@@ -511,13 +528,13 @@ function PaperReviewContent() {
                                       handleRegenerate(q.id, "regenerate")
                                     }
                                     disabled={regenId === q.id}
-                                    className="rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/15 disabled:opacity-50"
+                                    className="studio-btn-secondary rounded-md px-2 py-0.5 text-[11px] disabled:opacity-50"
                                   >
                                     Regenerate
                                   </button>
                                   <button
                                     onClick={() => startAnswerEdit(q)}
-                                    className="rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/15"
+                                    className="studio-btn-secondary rounded-md px-2 py-0.5 text-[11px]"
                                   >
                                     Edit Answer
                                   </button>
@@ -532,13 +549,13 @@ function PaperReviewContent() {
                                     onChange={(e) =>
                                       setEditAnswerMd(e.target.value)
                                     }
-                                    className="glass-input w-full rounded-xl p-2.5 font-mono text-xs"
+                                    className="studio-input w-full rounded-lg p-2.5 font-mono text-xs"
                                   />
                                   <div className="flex items-center gap-2">
                                     <button
                                       onClick={() => saveAnswerEdit(q.id)}
                                       disabled={savingId === q.id}
-                                      className="btn-liquid rounded-lg px-3 py-1 text-xs font-semibold text-slate-950"
+                                      className="studio-btn-primary rounded-md px-3 py-1 text-xs font-semibold"
                                     >
                                       {savingId === q.id
                                         ? "Saving..."
@@ -546,7 +563,7 @@ function PaperReviewContent() {
                                     </button>
                                     <button
                                       onClick={() => setEditingAnswerId(null)}
-                                      className="glass-card rounded-lg px-3 py-1 text-xs text-slate-300"
+                                      className="studio-btn-secondary rounded-md px-3 py-1 text-xs"
                                     >
                                       Cancel
                                     </button>
@@ -555,7 +572,7 @@ function PaperReviewContent() {
                               ) : (
                                 <AnswerRenderer
                                   markdown={q.answer_md}
-                                  theme="dark"
+                                  theme="paper"
                                 />
                               )}
                             </div>
@@ -578,7 +595,7 @@ export default function PaperReviewPage() {
   return (
     <Suspense
       fallback={
-        <div className="liquid-bg min-h-screen p-8 text-center text-sm text-slate-300">
+        <div className="studio-bg min-h-screen p-8 text-center text-sm text-zinc-500">
           Loading paper workspace...
         </div>
       }

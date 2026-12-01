@@ -8,18 +8,18 @@ import rehypeKatex from "rehype-katex";
 interface AnswerRendererProps {
   markdown: string;
   compact?: boolean;
-  theme?: "dark" | "paper";
+  theme?: "paper" | "dark";
 }
 
 export function AnswerRenderer({
   markdown,
   compact = false,
-  theme = "dark",
+  theme = "paper",
 }: AnswerRendererProps) {
   const themeClasses =
-    theme === "paper"
-      ? "text-slate-800 [&_strong]:text-slate-950 [&_pre]:bg-slate-100 [&_pre]:text-slate-900"
-      : "text-slate-200 [&_strong]:text-white [&_pre]:border [&_pre]:border-white/10 [&_pre]:bg-black/35 [&_pre]:text-cyan-100";
+    theme === "dark"
+      ? "text-slate-200 [&_strong]:text-white [&_pre]:border [&_pre]:border-white/10 [&_pre]:bg-black/35 [&_pre]:text-cyan-100"
+      : "text-zinc-800 [&_strong]:text-zinc-950 [&_pre]:border [&_pre]:border-black/[0.07] [&_pre]:bg-white [&_pre]:text-zinc-900";
 
   return (
     <div
