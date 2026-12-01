@@ -5,9 +5,11 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   bulkSelectQuestions,
+  exportPaperPdf,
   extractPaperQuestions,
   generatePaperAnswers,
   getPaperDetails,
+  getPdfDownloadUrl,
   regenerateQuestionAnswer,
   updateQuestion,
   type PaperRecord,
@@ -25,6 +27,8 @@ function PaperReviewContent() {
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [exportingMode, setExportingMode] = useState<"2x2_a4" | "a6_booklet" | null>(null);
+  const [exportInfo, setExportInfo] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"editor" | "preview">("editor");
   const [error, setError] = useState<string | null>(null);
 
@@ -95,6 +99,28 @@ function PaperReviewContent() {
       setError(err instanceof Error ? err.message : "Answer generation failed");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleExportPdf = async (mode: "2x2_a4" | "a6_booklet") => {
+    setExportingMode(mode);
+    setError(null);
+    setExportInfo(null);
+    try {
+      const res = await exportPaperPdf(
+        paperId,
+        mode,
+        paper?.density || "compact"
+      );
+      setExportInfo(
+        `Exported ${res.mini_page_count} mini-page(s) across ${res.sheet_count} A4 sheet(s) in ${res.render_ms}ms.`
+      );
+      window.open(getPdfDownloadUrl(res.download_url), "_blank", "noopener");
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "PDF export failed");
+    } finally {
+      setExportingMode(null);
     }
   };
 
@@ -237,6 +263,29 @@ function PaperReviewContent() {
                   : `Generate Answers (${selectedCount})`}
               </button>
             )}
+
+            {answeredCount > 0 && (
+              <>
+                <button
+                  onClick={() => handleExportPdf("2x2_a4")}
+                  disabled={exportingMode !== null}
+                  className="rounded-lg border border-emerald-600 bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {exportingMode === "2x2_a4"
+                    ? "Rendering 2×2 PDF..."
+                    : "Export 2×2 A4 PDF"}
+                </button>
+                <button
+                  onClick={() => handleExportPdf("a6_booklet")}
+                  disabled={exportingMode !== null}
+                  className="rounded-lg border border-indigo-600 bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {exportingMode === "a6_booklet"
+                    ? "Rendering Booklet..."
+                    : "Export A6 Booklet PDF"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -245,6 +294,12 @@ function PaperReviewContent() {
         {error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
             {error}
+          </div>
+        )}
+
+        {exportInfo && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800">
+            {exportInfo}
           </div>
         )}
 

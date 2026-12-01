@@ -1,14 +1,17 @@
 import re
 import time
 import uuid
-from typing import Literal
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from typing import Literal, Optional
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
 from app.services.answer_generator import generate_answers_batch
 from app.services.extractor import extract_questions_with_gemini
+from app.services.pdf_engine import generate_revision_pdf
 from app.services.preprocessor import prepare_paper_images
 from app.services.telemetry import update_pipeline_run
 
@@ -376,4 +379,153 @@ async def generate_paper_answers(paper_id: str, request: Request):
         )
         logger.error("answer_generation_failed", paper_id=paper_id, job_id=job_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Answer generation failed: {exc}")
+
+
+class ExportPdfPayload(BaseModel):
+    layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = None
+    density: Optional[Literal["compact", "comfort"]] = None
+
+
+@router.post("/{paper_id}/export-pdf")
+async def export_paper_pdf(
+    paper_id: str,
+    request: Request,
+    payload: Optional[ExportPdfPayload] = None,
+):
+    """Render 2x2 A4 or A6 Pocket Booklet PDF, upload to Supabase Storage, and return download URL."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    supabase = get_supabase_client()
+
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id, extract_ms, generate_ms)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    q_res = (
+        supabase.table("questions")
+        .select("*")
+        .eq("paper_id", paper_id)
+        .eq("is_selected", True)
+        .order("order_index")
+        .execute()
+    )
+    questions = q_res.data or []
+    answered = [q for q in questions if q.get("answer_md")]
+    if not answered:
+        raise HTTPException(status_code=400, detail="No answered questions found to export.")
+
+    layout_mode = (payload.layout_mode if payload and payload.layout_mode else paper.get("layout_mode")) or "2x2_a4"
+    density = (payload.density if payload and payload.density else paper.get("density")) or "compact"
+
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+    update_pipeline_run(job_id, status="rendering", trace_id=trace_id)
+
+    start = time.perf_counter()
+    try:
+        pdf_bytes, sheet_count, mini_page_count = await generate_revision_pdf(
+            paper_title=paper.get("title") or "Last Revision",
+            questions=answered,
+            layout_mode=layout_mode,
+            density=density,
+        )
+
+        export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
+        supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+            path=export_path,
+            file=pdf_bytes,
+            file_options={"content-type": "application/pdf", "upsert": "true"},
+        )
+        supabase.table("papers").update(
+            {
+                "output_pdf_path": export_path,
+                "layout_mode": layout_mode,
+                "density": density,
+            }
+        ).eq("id", paper_id).execute()
+
+        render_ms = round((time.perf_counter() - start) * 1000)
+        extract_ms = (runs[0].get("extract_ms") or 0) if runs else 0
+        generate_ms = (runs[0].get("generate_ms") or 0) if runs else 0
+        total_ms = extract_ms + generate_ms + render_ms
+
+        update_pipeline_run(
+            job_id,
+            status="completed",
+            render_ms=render_ms,
+            total_ms=total_ms,
+            failed_stage=None,
+            error_message=None,
+        )
+
+        logger.info(
+            "pdf_exported",
+            paper_id=paper_id,
+            job_id=job_id,
+            layout_mode=layout_mode,
+            sheet_count=sheet_count,
+            mini_page_count=mini_page_count,
+            render_ms=render_ms,
+        )
+
+        return {
+            "paper_id": paper_id,
+            "job_id": job_id,
+            "status": "completed",
+            "layout_mode": layout_mode,
+            "density": density,
+            "sheet_count": sheet_count,
+            "mini_page_count": mini_page_count,
+            "render_ms": render_ms,
+            "download_url": f"/api/papers/{paper_id}/download-pdf?layout_mode={layout_mode}",
+            "trace_id": trace_id,
+        }
+    except Exception as exc:
+        render_ms = round((time.perf_counter() - start) * 1000)
+        update_pipeline_run(
+            job_id,
+            status="failed",
+            render_ms=render_ms,
+            failed_stage="render",
+            error_message=str(exc)[:500],
+        )
+        logger.error("pdf_export_failed", paper_id=paper_id, job_id=job_id, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"PDF export failed: {exc}")
+
+
+@router.get("/{paper_id}/download-pdf")
+async def download_paper_pdf(
+    paper_id: str,
+    layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = Query(default=None),
+):
+    """Stream the exported PDF from Supabase Storage."""
+    supabase = get_supabase_client()
+    try:
+        paper_res = supabase.table("papers").select("*").eq("id", paper_id).single().execute()
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    mode = layout_mode or paper.get("layout_mode") or "2x2_a4"
+    export_path = paper.get("output_pdf_path") or f"exports/{paper_id}/last-revision-{mode}.pdf"
+
+    try:
+        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(export_path)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Exported PDF not found: {exc}")
+
+    safe_slug = _sanitize_filename(paper.get("title") or "last-revision")
+    filename = f"{safe_slug}-{mode}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 

@@ -203,6 +203,40 @@ export async function regenerateQuestionAnswer(
   return data.question;
 }
 
+export interface ExportPdfResponse {
+  paper_id: string;
+  job_id: string;
+  status: string;
+  layout_mode: "2x2_a4" | "a6_booklet";
+  density: "compact" | "comfort";
+  sheet_count: number;
+  mini_page_count: number;
+  render_ms: number;
+  download_url: string;
+  trace_id: string;
+}
+
+export async function exportPaperPdf(
+  paperId: string,
+  layoutMode: "2x2_a4" | "a6_booklet",
+  density: "compact" | "comfort" = "compact"
+): Promise<ExportPdfResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/papers/${paperId}/export-pdf`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ layout_mode: layoutMode, density }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `PDF export failed (${res.status})`);
+  }
+  return data;
+}
+
+export function getPdfDownloadUrl(downloadPath: string): string {
+  return `${API_BASE_URL}${downloadPath}`;
+}
+
 export async function bulkSelectQuestions(
   paperId: string,
   isSelected: boolean
