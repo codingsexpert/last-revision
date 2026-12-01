@@ -179,6 +179,13 @@ export default function Home() {
         ...m,
         statusText: `Answering ${ev.original_number} (${ev.index + 1}/${ev.total})...`,
       }));
+    } else if (ev.type === "answer_reset") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        questions: (m.questions || []).map((q) =>
+          q.id === ev.question_id ? { ...q, answer_md: "" } : q
+        ),
+      }));
     } else if (ev.type === "answer_delta") {
       updateAssistantMsg(msgId, (m) => ({
         ...m,

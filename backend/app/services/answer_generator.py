@@ -212,7 +212,7 @@ def stream_single_answer_sync(
                 text = getattr(chunk, "text", None)
                 if text:
                     full_chunks.append(text)
-                    yield text
+                    yield ("chunk", text)
 
             latency_ms = round((time.perf_counter() - start) * 1000)
             log_ai_call(
@@ -230,9 +230,6 @@ def stream_single_answer_sync(
             )
             return
         except Exception as exc:
-            # If we already yielded chunks mid-stream, don't duplicate output on retry
-            if full_chunks:
-                raise
             latency_ms = round((time.perf_counter() - start) * 1000)
             last_error = exc
             err_str = str(exc)
@@ -252,6 +249,8 @@ def stream_single_answer_sync(
                 error_message=err_str[:500],
             )
             if attempt < len(candidate_models) - 1:
+                if full_chunks:
+                    yield ("reset", "")
                 time.sleep(min(2 ** attempt, 3))
 
     raise RuntimeError(f"Streaming answer generation failed for {question.get('id')}: {last_error}")

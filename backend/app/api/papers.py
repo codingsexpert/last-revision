@@ -758,7 +758,7 @@ async def stream_paper_pipeline(
 
                 def _produce(question_obj: dict):
                     try:
-                        for chunk in stream_single_answer_sync(
+                        for ev_kind, ev_val in stream_single_answer_sync(
                             question=question_obj,
                             subject=paper.get("subject") or "General",
                             exam_mode=paper.get("exam_mode") or "university",
@@ -767,7 +767,7 @@ async def stream_paper_pipeline(
                             trace_id=trace_id,
                             user_instruction=user_instruction,
                         ):
-                            loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                            loop.call_soon_threadsafe(queue.put_nowait, (ev_kind, ev_val))
                         loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
                     except Exception as err:
                         loop.call_soon_threadsafe(queue.put_nowait, ("error", err))
@@ -776,7 +776,13 @@ async def stream_paper_pipeline(
                 chunks: list[str] = []
                 while True:
                     kind, val = await queue.get()
-                    if kind == "chunk" and isinstance(val, str):
+                    if kind == "reset":
+                        chunks.clear()
+                        yield _sse_event({
+                            "type": "answer_reset",
+                            "question_id": q["id"],
+                        })
+                    elif kind == "chunk" and isinstance(val, str):
                         chunks.append(val)
                         yield _sse_event({
                             "type": "answer_delta",

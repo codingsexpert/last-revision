@@ -279,6 +279,7 @@ export type StreamEvent =
       total: number;
     }
   | { type: "answer_delta"; question_id: string; delta: string }
+  | { type: "answer_reset"; question_id: string }
   | { type: "answer_done"; question_id: string; answer_md: string }
   | {
       type: "chat_reply";
