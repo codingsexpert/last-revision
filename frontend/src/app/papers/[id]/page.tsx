@@ -6,11 +6,15 @@ import { useParams } from "next/navigation";
 import {
   bulkSelectQuestions,
   extractPaperQuestions,
+  generatePaperAnswers,
   getPaperDetails,
+  regenerateQuestionAnswer,
   updateQuestion,
   type PaperRecord,
   type QuestionRecord,
 } from "@/lib/api";
+import { AnswerRenderer } from "@/components/AnswerRenderer";
+import { SheetPreview } from "@/components/SheetPreview";
 
 function PaperReviewContent() {
   const params = useParams<{ id: string }>();
@@ -20,12 +24,18 @@ function PaperReviewContent() {
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [viewMode, setViewMode] = useState<"editor" | "preview">("editor");
   const [error, setError] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [editMarks, setEditMarks] = useState("");
   const [savingId, setSavingId] = useState<string | null>(null);
+
+  const [editingAnswerId, setEditingAnswerId] = useState<string | null>(null);
+  const [editAnswerMd, setEditAnswerMd] = useState("");
+  const [regenId, setRegenId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -71,6 +81,36 @@ function PaperReviewContent() {
       setError(err instanceof Error ? err.message : "Extraction failed");
     } finally {
       setExtracting(false);
+    }
+  };
+
+  const handleGenerateAnswers = async () => {
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await generatePaperAnswers(paperId);
+      setQuestions(res.questions || []);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Answer generation failed");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleRegenerate = async (
+    qId: string,
+    action: "regenerate" | "shorten" | "simplify"
+  ) => {
+    setRegenId(qId);
+    setError(null);
+    try {
+      const updated = await regenerateQuestionAnswer(qId, action);
+      setQuestions((prev) => prev.map((q) => (q.id === qId ? updated : q)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Regeneration failed");
+    } finally {
+      setRegenId(null);
     }
   };
 
@@ -122,13 +162,32 @@ function PaperReviewContent() {
     }
   };
 
+  const startAnswerEdit = (q: QuestionRecord) => {
+    setEditingAnswerId(q.id);
+    setEditAnswerMd(q.answer_md || "");
+  };
+
+  const saveAnswerEdit = async (qId: string) => {
+    setSavingId(qId);
+    try {
+      const updated = await updateQuestion(qId, { answer_md: editAnswerMd });
+      setQuestions((prev) => prev.map((q) => (q.id === qId ? updated : q)));
+      setEditingAnswerId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save answer");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const selectedCount = questions.filter((q) => q.is_selected).length;
+  const answeredCount = questions.filter((q) => q.is_selected && q.answer_md).length;
   const latestStatus = paper?.pipeline_runs?.[0]?.status || "uploaded";
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-6 py-4">
           <div className="flex items-center gap-3">
             <Link
               href="/"
@@ -152,17 +211,33 @@ function PaperReviewContent() {
             </div>
           </div>
 
-          <button
-            onClick={handleExtract}
-            disabled={extracting || loading}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {extracting
-              ? "Extracting with Gemini Vision..."
-              : questions.length > 0
-              ? "Re-Extract Questions"
-              : "Extract Questions (AI)"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleExtract}
+              disabled={extracting || generating || loading}
+              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {extracting
+                ? "Extracting..."
+                : questions.length > 0
+                ? "Re-Extract"
+                : "Extract Questions (AI)"}
+            </button>
+
+            {questions.length > 0 && (
+              <button
+                onClick={handleGenerateAnswers}
+                disabled={generating || extracting || selectedCount === 0}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {generating
+                  ? "Generating Answers..."
+                  : answeredCount > 0
+                  ? "Regenerate All Answers"
+                  : `Generate Answers (${selectedCount})`}
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -170,6 +245,33 @@ function PaperReviewContent() {
         {error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
             {error}
+          </div>
+        )}
+
+        {questions.length > 0 && (
+          <div className="flex items-center justify-between">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 text-xs">
+              <button
+                onClick={() => setViewMode("editor")}
+                className={`rounded-md px-3 py-1.5 font-medium transition ${
+                  viewMode === "editor"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Questions &amp; Answers ({answeredCount}/{selectedCount})
+              </button>
+              <button
+                onClick={() => setViewMode("preview")}
+                className={`rounded-md px-3 py-1.5 font-medium transition ${
+                  viewMode === "preview"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Live 2×2 Sheet Preview
+              </button>
+            </div>
           </div>
         )}
 
@@ -187,17 +289,22 @@ function PaperReviewContent() {
               paper in its exact original sequence and numbering.
             </p>
           </div>
+        ) : viewMode === "preview" ? (
+          <SheetPreview
+            questions={questions}
+            layoutMode={paper?.layout_mode || "2x2_a4"}
+          />
         ) : (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Paper-Sync Question Review ({selectedCount} of{" "}
+                  Paper-Sync Question &amp; Answer Workspace ({selectedCount} of{" "}
                   {questions.length} selected)
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Uncheck questions you already know to save pages, or edit any
-                  question text/marks before generating answers.
+                  Review, edit, shorten, or regenerate individual answers before
+                  exporting.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -216,11 +323,12 @@ function PaperReviewContent() {
               </div>
             </div>
 
-            <div className="mt-4 space-y-3">
+            <div className="mt-4 space-y-4">
               {questions.map((q, index) => {
                 const prevSection = index > 0 ? questions[index - 1].section : null;
                 const showSectionHeader = q.section && q.section !== prevSection;
                 const isEditing = editingId === q.id;
+                const isEditingAnswer = editingAnswerId === q.id;
 
                 return (
                   <div key={q.id}>
@@ -246,19 +354,30 @@ function PaperReviewContent() {
                         />
 
                         <div className="flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">
-                              {q.original_number}
-                            </span>
-                            {q.is_or_choice && (
-                              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                                OR
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">
+                                {q.original_number}
                               </span>
-                            )}
-                            {q.marks != null && (
-                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                                {q.marks} Marks
-                              </span>
+                              {q.is_or_choice && (
+                                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                  OR
+                                </span>
+                              )}
+                              {q.marks != null && (
+                                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                  {q.marks} Marks
+                                </span>
+                              )}
+                            </div>
+
+                            {!isEditing && (
+                              <button
+                                onClick={() => startEdit(q)}
+                                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                              >
+                                Edit Q
+                              </button>
                             )}
                           </div>
 
@@ -294,20 +413,78 @@ function PaperReviewContent() {
                               </div>
                             </div>
                           ) : (
-                            <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-800">
+                            <p className="whitespace-pre-wrap text-xs font-medium leading-relaxed text-slate-800">
                               {q.question_text}
                             </p>
                           )}
-                        </div>
 
-                        {!isEditing && (
-                          <button
-                            onClick={() => startEdit(q)}
-                            className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                          >
-                            Edit
-                          </button>
-                        )}
+                          {q.answer_md && (
+                            <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-3.5">
+                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Generated Answer
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleRegenerate(q.id, "shorten")}
+                                    disabled={regenId === q.id}
+                                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    {regenId === q.id ? "..." : "Shorten"}
+                                  </button>
+                                  <button
+                                    onClick={() => handleRegenerate(q.id, "simplify")}
+                                    disabled={regenId === q.id}
+                                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    Simplify
+                                  </button>
+                                  <button
+                                    onClick={() => handleRegenerate(q.id, "regenerate")}
+                                    disabled={regenId === q.id}
+                                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    Regenerate
+                                  </button>
+                                  <button
+                                    onClick={() => startAnswerEdit(q)}
+                                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                                  >
+                                    Edit Answer
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isEditingAnswer ? (
+                                <div className="space-y-2">
+                                  <textarea
+                                    rows={6}
+                                    value={editAnswerMd}
+                                    onChange={(e) => setEditAnswerMd(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs focus:border-slate-900 focus:outline-none"
+                                  />
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      onClick={() => saveAnswerEdit(q.id)}
+                                      disabled={savingId === q.id}
+                                      className="rounded-md bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                                    >
+                                      {savingId === q.id ? "Saving..." : "Save Answer"}
+                                    </button>
+                                    <button
+                                      onClick={() => setEditingAnswerId(null)}
+                                      className="rounded-md border border-slate-200 bg-white px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <AnswerRenderer markdown={q.answer_md} />
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

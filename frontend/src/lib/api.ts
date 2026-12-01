@@ -136,7 +136,13 @@ export async function updateQuestion(
   payload: Partial<
     Pick<
       QuestionRecord,
-      "is_selected" | "question_text" | "marks" | "original_number" | "section" | "is_or_choice"
+      | "is_selected"
+      | "question_text"
+      | "answer_md"
+      | "marks"
+      | "original_number"
+      | "section"
+      | "is_or_choice"
     >
   >
 ): Promise<QuestionRecord> {
@@ -148,6 +154,51 @@ export async function updateQuestion(
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.detail || `Failed to update question (${res.status})`);
+  }
+  return data.question;
+}
+
+export interface GenerateAnswersResponse {
+  paper_id: string;
+  job_id: string;
+  status: string;
+  generated_count: number;
+  generate_ms: number;
+  questions: QuestionRecord[];
+  trace_id: string;
+}
+
+export async function generatePaperAnswers(
+  paperId: string
+): Promise<GenerateAnswersResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/papers/${paperId}/generate-answers`,
+    { method: "POST" }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data.detail || `Answer generation failed (${res.status})`
+    );
+  }
+  return data;
+}
+
+export async function regenerateQuestionAnswer(
+  questionId: string,
+  action: "regenerate" | "shorten" | "simplify"
+): Promise<QuestionRecord> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/questions/${questionId}/regenerate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Regeneration failed (${res.status})`);
   }
   return data.question;
 }
