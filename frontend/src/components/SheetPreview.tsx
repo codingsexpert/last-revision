@@ -13,19 +13,17 @@ export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
 
   if (answered.length === 0) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+      <div className="glass-panel rounded-3xl p-10 text-center text-xs text-slate-300">
         Generate answers first to see the live 2×2 A4 sheet preview.
       </div>
     );
   }
 
-  // Group into approximate mini-pages (2 questions per panel for live preview)
   const panels: QuestionRecord[][] = [];
   for (let i = 0; i < answered.length; i += 2) {
     panels.push(answered.slice(i, i + 2));
   }
 
-  // Group panels into A4 sheets (4 panels per sheet)
   const sheets: QuestionRecord[][][] = [];
   for (let i = 0; i < panels.length; i += 4) {
     sheets.push(panels.slice(i, i + 4));
@@ -33,21 +31,26 @@ export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
+      <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 text-xs text-slate-200">
         <span>
-          Live Preview ({layoutMode === "2x2_a4" ? "2×2 A4 Sheet" : "A6 Pocket Booklet"}):{" "}
-          <strong>{sheets.length}</strong> A4 sheet(s) ·{" "}
-          <strong>{panels.length}</strong> mini-page(s)
+          Live Preview (
+          <strong className="text-white">
+            {layoutMode === "2x2_a4" ? "2×2 A4 Sheet" : "A6 Pocket Booklet"}
+          </strong>
+          ): <strong className="text-cyan-300">{sheets.length}</strong> A4
+          sheet(s) ·{" "}
+          <strong className="text-cyan-300">{panels.length}</strong>{" "}
+          mini-page(s)
         </span>
         <span className="text-[11px] text-slate-400">
-          Final pixel-perfect pagination happens in Playwright PDF export (Phase 10)
+          Exact pixel pagination &amp; booklet imposition applied on PDF export
         </span>
       </div>
 
       {sheets.map((sheetPanels, sheetIdx) => (
         <div
           key={sheetIdx}
-          className="mx-auto aspect-[210/297] w-full max-w-3xl rounded-xl border border-slate-300 bg-white p-3 shadow-md"
+          className="mx-auto aspect-[210/297] w-full max-w-3xl rounded-2xl border border-white/25 bg-white p-3 shadow-[0_30px_70px_-15px_rgba(0,0,0,0.7)]"
         >
           <div className="grid h-full grid-cols-2 grid-rows-2 divide-x divide-y divide-dashed divide-slate-300 border border-dashed border-slate-300">
             {[0, 1, 2, 3].map((slot) => {
@@ -69,7 +72,11 @@ export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
                             </span>
                           )}
                         </div>
-                        <AnswerRenderer markdown={q.answer_md || ""} compact />
+                        <AnswerRenderer
+                          markdown={q.answer_md || ""}
+                          compact
+                          theme="paper"
+                        />
                       </div>
                     ))}
                   </div>

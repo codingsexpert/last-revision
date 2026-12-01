@@ -128,74 +128,102 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+    <div className="liquid-bg relative min-h-screen text-slate-100">
+      {/* Floating Liquid Glass Navbar */}
+      <div className="sticky top-0 z-30 px-4 pt-4 sm:px-6">
+        <header className="glass-panel mx-auto flex max-w-5xl items-center justify-between rounded-2xl px-5 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/25">
               LR
             </div>
             <div>
-              <h1 className="text-lg font-semibold tracking-tight">
+              <h1 className="text-base font-semibold tracking-tight text-white">
                 Last Revision
               </h1>
-              <p className="text-xs text-slate-500">
-                2×2 A4 &amp; A6 Pocket Booklet Revision Generator
+              <p className="text-[11px] text-slate-300/80">
+                2×2 A4 &amp; A6 Pocket Booklet AI Studio
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <Link
               href="/observability"
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="glass-card rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15 hover:text-white"
             >
               Observability
             </Link>
+
             {loadingHealth ? (
-              <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-slate-400" />
-                Checking API...
+              <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-slate-200">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
+                Connecting...
               </span>
             ) : health ? (
-              <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-200">
+                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
                 API Online ({health.version})
               </span>
             ) : (
-              <span className="inline-flex items-center gap-2 rounded-full bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
-                <span className="h-2 w-2 rounded-full bg-rose-500" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-rose-400/30 bg-rose-500/15 px-3 py-1 text-xs font-medium text-rose-200">
+                <span className="h-2 w-2 rounded-full bg-rose-400" />
                 API Offline
               </span>
             )}
+
             <button
               onClick={() => checkHealth(true)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="glass-card rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/15"
             >
               Refresh
             </button>
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+      <main className="mx-auto max-w-5xl space-y-7 px-4 py-8 sm:px-6">
+        {/* Hero Intro */}
+        <section className="text-center">
+          <div className="glass-card inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium text-cyan-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+            Paper-Sync Numbering · Marks-Weighted Answers · Pocket Print
+          </div>
+          <h2 className="mt-4 bg-gradient-to-r from-white via-slate-100 to-cyan-200 bg-clip-text text-3xl font-bold tracking-tight text-transparent sm:text-4xl">
+            Turn Question Papers into Pocket Revision Sheets
+          </h2>
+          <p className="mx-auto mt-2.5 max-w-2xl text-sm text-slate-300/85">
+            Upload any PDF or photo of your exam paper. We preserve the exact
+            question numbering, write crisp marks-aware answers, and pack 4 pages
+            onto every A4 sheet or foldable A6 mini booklet.
+          </p>
+        </section>
+
         {health?.supabase && !health.supabase.schema_ready && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800">
+          <div className="glass-panel rounded-2xl border-amber-400/35 bg-amber-500/10 p-4 text-xs text-amber-200">
             <strong>Supabase Schema Pending:</strong>{" "}
-            {health.supabase.detail || "Run 001_initial_schema.sql in Supabase SQL Editor."}
+            {health.supabase.detail ||
+              "Run 001_initial_schema.sql in Supabase SQL Editor."}
           </div>
         )}
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Upload Question Paper
-          </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Supports PDF, PNG, JPG, and WEBP (max 20 MB). Exact paper numbering
-            and sequence will be preserved.
-          </p>
+        {/* Main Glass Upload Studio */}
+        <section className="glass-panel rounded-3xl p-6 sm:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-lg font-semibold text-white">
+                Upload Question Paper
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-300/80">
+                PDF, PNG, JPG, or WEBP up to 20 MB
+              </p>
+            </div>
+            <span className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] text-slate-300">
+              Exact Sequence Preserved
+            </span>
+          </div>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-5">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+            {/* Dropzone */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -208,10 +236,12 @@ export default function Home() {
                 const dropped = e.dataTransfer.files?.[0] || null;
                 handleFileSelect(dropped);
               }}
-              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
+              className={`group relative flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-all ${
                 dragActive
-                  ? "border-slate-900 bg-slate-100"
-                  : "border-slate-300 bg-slate-50 hover:border-slate-400"
+                  ? "border-cyan-400 bg-cyan-500/15 shadow-[0_0_40px_-10px_rgba(34,211,238,0.45)]"
+                  : file
+                  ? "border-emerald-400/50 bg-emerald-500/10"
+                  : "border-white/20 bg-white/[0.03] hover:border-cyan-300/50 hover:bg-white/[0.06]"
               }`}
             >
               <input
@@ -223,28 +253,36 @@ export default function Home() {
               />
               <label
                 htmlFor="paper-file"
-                className="cursor-pointer text-sm font-medium text-slate-700"
+                className="flex cursor-pointer flex-col items-center gap-2"
               >
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/20 bg-white/10 text-lg text-cyan-300 shadow-inner">
+                  {file ? "✓" : "↑"}
+                </div>
                 {file ? (
-                  <span className="text-slate-900">
-                    Selected: <strong>{file.name}</strong> (
-                    {(file.size / 1024).toFixed(1)} KB)
-                  </span>
+                  <div className="text-sm text-emerald-200">
+                    Selected: <strong className="text-white">{file.name}</strong>{" "}
+                    <span className="text-xs text-emerald-300/80">
+                      ({(file.size / 1024).toFixed(1)} KB)
+                    </span>
+                  </div>
                 ) : (
-                  <>
+                  <div className="text-sm font-medium text-slate-200">
                     Drag &amp; drop your question paper here, or{" "}
-                    <span className="underline">browse</span>
-                  </>
+                    <span className="text-cyan-300 underline underline-offset-4">
+                      browse files
+                    </span>
+                  </div>
                 )}
+                <span className="text-xs text-slate-400">
+                  Supports multi-page PDFs &amp; clear mobile photos
+                </span>
               </label>
-              <p className="mt-1 text-xs text-slate-400">
-                PDF, PNG, JPG, WEBP up to 20 MB
-              </p>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
+            {/* Metadata Fields */}
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-300">
                   Paper Title
                 </label>
                 <input
@@ -253,33 +291,34 @@ export default function Home() {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g., Java Programming End-Sem 2025"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  className="glass-input mt-1.5 w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-300">
                   Subject
                 </label>
                 <input
                   type="text"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  placeholder="e.g., Object-Oriented Programming"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  placeholder="e.g., Java OOP"
+                  className="glass-input mt-1.5 w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
               </div>
             </div>
 
+            {/* Visual Layout & Mode Controls */}
             <div className="grid gap-4 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-300">
                   Exam Mode
                 </label>
                 <select
                   value={examMode}
                   onChange={(e) => setExamMode(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  className="glass-input mt-1.5 w-full rounded-xl px-3.5 py-2.5 text-sm"
                 >
                   <option value="university">University / B.Tech</option>
                   <option value="board">School / Board (CBSE/ICSE)</option>
@@ -288,113 +327,152 @@ export default function Home() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-300">
                   Print Layout Mode
                 </label>
-                <select
-                  value={layoutMode}
-                  onChange={(e) =>
-                    setLayoutMode(e.target.value as "2x2_a4" | "a6_booklet")
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                >
-                  <option value="2x2_a4">2×2 A4 Sheet (4 Pages/Sheet)</option>
-                  <option value="a6_booklet">A6 Pocket Mini Booklet</option>
-                </select>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLayoutMode("2x2_a4")}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      layoutMode === "2x2_a4"
+                        ? "border-cyan-400/70 bg-cyan-500/20 text-white shadow-[0_0_20px_-6px_rgba(34,211,238,0.5)]"
+                        : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    <div className="font-semibold">2×2 A4</div>
+                    <div className="text-[10px] opacity-75">4 pages/sheet</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutMode("a6_booklet")}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      layoutMode === "a6_booklet"
+                        ? "border-indigo-400/70 bg-indigo-500/20 text-white shadow-[0_0_20px_-6px_rgba(129,140,248,0.5)]"
+                        : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    <div className="font-semibold">A6 Booklet</div>
+                    <div className="text-[10px] opacity-75">Fold &amp; carry</div>
+                  </button>
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-300">
                   Text Density
                 </label>
-                <select
-                  value={density}
-                  onChange={(e) =>
-                    setDensity(e.target.value as "compact" | "comfort")
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                >
-                  <option value="compact">Ultra-Compact (Max Paper Save)</option>
-                  <option value="comfort">Comfort Read</option>
-                </select>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDensity("compact")}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      density === "compact"
+                        ? "border-cyan-400/70 bg-cyan-500/20 text-white"
+                        : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    <div className="font-semibold">Compact</div>
+                    <div className="text-[10px] opacity-75">Max paper save</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDensity("comfort")}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      density === "comfort"
+                        ? "border-cyan-400/70 bg-cyan-500/20 text-white"
+                        : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    <div className="font-semibold">Comfort</div>
+                    <div className="text-[10px] opacity-75">Larger font</div>
+                  </button>
+                </div>
               </div>
             </div>
 
             {uploadError && (
-              <div className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+              <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 p-3.5 text-xs text-rose-200">
                 {uploadError}
               </div>
             )}
 
             {uploadResult && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/15 p-4 text-xs text-emerald-100">
                 <div>
                   <strong>Uploaded!</strong> Paper ID:{" "}
-                  <span className="font-mono">{uploadResult.paper.id}</span> ·
-                  Status: <strong>{uploadResult.status}</strong>
+                  <span className="font-mono text-emerald-200">
+                    {uploadResult.paper.id}
+                  </span>{" "}
+                  · Status: <strong>{uploadResult.status}</strong>
                 </div>
                 <Link
                   href={`/papers/${uploadResult.paper.id}`}
-                  className="rounded-md bg-emerald-700 px-3 py-1.5 font-medium text-white hover:bg-emerald-800"
+                  className="rounded-xl bg-emerald-400 px-4 py-2 font-semibold text-slate-950 transition hover:bg-emerald-300"
                 >
                   Open &amp; Extract Questions →
                 </Link>
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={uploading || !file}
-              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {uploading ? "Uploading to Supabase..." : "Upload Question Paper"}
-            </button>
+            <div className="flex items-center justify-end">
+              <button
+                type="submit"
+                disabled={uploading || !file}
+                className="btn-liquid rounded-2xl px-6 py-3 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {uploading ? "Uploading to Supabase..." : "Upload Question Paper →"}
+              </button>
+            </div>
           </form>
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        {/* Recent Uploaded Papers */}
+        <section className="glass-panel rounded-3xl p-6">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">
+            <h3 className="text-sm font-semibold text-white">
               Recent Uploaded Papers
             </h3>
             <button
               onClick={loadPapers}
-              className="text-xs font-medium text-slate-600 hover:text-slate-900"
+              className="glass-card rounded-lg px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white"
             >
               Reload
             </button>
           </div>
 
           {papers.length === 0 ? (
-            <p className="mt-3 text-xs text-slate-500">
+            <p className="mt-3 text-xs text-slate-400">
               No papers uploaded yet. Upload your first question paper above!
             </p>
           ) : (
-            <div className="mt-3 divide-y divide-slate-100">
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {papers.map((p) => {
                 const latestRun = p.pipeline_runs?.[0];
                 return (
                   <Link
                     key={p.id}
                     href={`/papers/${p.id}`}
-                    className="flex items-center justify-between rounded-lg px-2 py-3 text-xs transition hover:bg-slate-50"
+                    className="glass-card group flex items-center justify-between rounded-2xl p-4 text-xs transition hover:border-cyan-400/40 hover:bg-white/10"
                   >
-                    <div>
-                      <div className="font-medium text-slate-900">
+                    <div className="min-w-0 pr-3">
+                      <div className="truncate font-semibold text-white group-hover:text-cyan-200">
                         {p.title}
                       </div>
-                      <div className="mt-0.5 text-slate-500">
+                      <div className="mt-1 text-[11px] text-slate-400">
                         {p.subject} · {p.source_file_type.toUpperCase()} ·{" "}
                         {p.layout_mode === "2x2_a4"
                           ? "2×2 A4 Sheet"
                           : "A6 Pocket Booklet"}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-slate-200">
                         {latestRun?.status || "uploaded"}
                       </span>
-                      <span className="text-slate-400">→</span>
+                      <span className="text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-cyan-300">
+                        →
+                      </span>
                     </div>
                   </Link>
                 );
@@ -403,19 +481,20 @@ export default function Home() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h3 className="text-sm font-semibold text-slate-900">
+        {/* System Connectivity Strip */}
+        <section className="glass-panel rounded-3xl p-5">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             System Connectivity &amp; Observability
           </h3>
           {healthError ? (
-            <div className="mt-3 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+            <div className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/15 p-3 text-xs text-rose-200">
               Could not reach FastAPI backend: {healthError}.
             </div>
           ) : health ? (
             <div className="mt-3 grid gap-3 text-xs sm:grid-cols-4">
-              <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Supabase DB</div>
-                <div className="mt-1 font-medium text-slate-900">
+              <div className="glass-card rounded-xl p-3">
+                <div className="text-slate-400">Supabase DB</div>
+                <div className="mt-1 font-semibold text-emerald-300">
                   {health.supabase?.schema_ready
                     ? "Connected & Ready"
                     : health.supabase?.connected
@@ -423,23 +502,23 @@ export default function Home() {
                     : "Disconnected"}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Gemini AI</div>
-                <div className="mt-1 font-medium text-slate-900">
+              <div className="glass-card rounded-xl p-3">
+                <div className="text-slate-400">Gemini AI</div>
+                <div className="mt-1 font-semibold text-cyan-300">
                   {health.config_loaded.gemini_configured
                     ? "Configured"
                     : "Missing"}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Environment</div>
-                <div className="mt-1 font-medium text-slate-900">
+              <div className="glass-card rounded-xl p-3">
+                <div className="text-slate-400">Environment</div>
+                <div className="mt-1 font-semibold text-white">
                   {health.environment}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3">
-                <div className="text-slate-500">Last Trace ID</div>
-                <div className="mt-1 truncate font-mono text-[11px] text-slate-700">
+              <div className="glass-card rounded-xl p-3">
+                <div className="text-slate-400">Last Trace ID</div>
+                <div className="mt-1 truncate font-mono text-[11px] text-slate-300">
                   {health.trace_id || "—"}
                 </div>
               </div>
