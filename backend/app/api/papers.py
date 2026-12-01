@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
+from app.services.answer_generator import generate_answers_batch
 from app.services.extractor import extract_questions_with_gemini
 from app.services.preprocessor import prepare_paper_images
 from app.services.telemetry import update_pipeline_run
@@ -280,4 +281,99 @@ async def extract_paper_questions(paper_id: str, request: Request):
         )
         logger.error("paper_extraction_failed", paper_id=paper_id, job_id=job_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Extraction failed: {exc}")
+
+
+@router.post("/{paper_id}/generate-answers")
+async def generate_paper_answers(paper_id: str, request: Request):
+    """Generate marks-aware answers for all selected questions of a paper."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    supabase = get_supabase_client()
+
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id, status)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    q_res = (
+        supabase.table("questions")
+        .select("*")
+        .eq("paper_id", paper_id)
+        .eq("is_selected", True)
+        .order("order_index")
+        .execute()
+    )
+    selected_questions = q_res.data or []
+    if not selected_questions:
+        raise HTTPException(status_code=400, detail="No selected questions found to generate answers for.")
+
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+    update_pipeline_run(job_id, status="generating", trace_id=trace_id)
+
+    start = time.perf_counter()
+    try:
+        results = await generate_answers_batch(
+            questions=selected_questions,
+            subject=paper.get("subject") or "General",
+            exam_mode=paper.get("exam_mode") or "university",
+            paper_id=paper_id,
+            job_id=job_id,
+            trace_id=trace_id,
+        )
+
+        for q_id, answer_md in results:
+            supabase.table("questions").update({"answer_md": answer_md}).eq("id", q_id).execute()
+
+        generate_ms = round((time.perf_counter() - start) * 1000)
+        update_pipeline_run(
+            job_id,
+            status="generated",
+            generate_ms=generate_ms,
+            failed_stage=None,
+            error_message=None,
+        )
+
+        updated_q_res = (
+            supabase.table("questions")
+            .select("*")
+            .eq("paper_id", paper_id)
+            .order("order_index")
+            .execute()
+        )
+
+        logger.info(
+            "answers_generated",
+            paper_id=paper_id,
+            job_id=job_id,
+            generated_count=len(results),
+            generate_ms=generate_ms,
+        )
+
+        return {
+            "paper_id": paper_id,
+            "job_id": job_id,
+            "status": "generated",
+            "generated_count": len(results),
+            "generate_ms": generate_ms,
+            "questions": updated_q_res.data or [],
+            "trace_id": trace_id,
+        }
+    except Exception as exc:
+        generate_ms = round((time.perf_counter() - start) * 1000)
+        update_pipeline_run(
+            job_id,
+            status="failed",
+            generate_ms=generate_ms,
+            failed_stage="generate",
+            error_message=str(exc)[:500],
+        )
+        logger.error("answer_generation_failed", paper_id=paper_id, job_id=job_id, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Answer generation failed: {exc}")
 
