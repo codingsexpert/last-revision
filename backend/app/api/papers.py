@@ -1,17 +1,21 @@
 import asyncio
 from datetime import datetime, timezone
+import json
 import re
 import time
 import uuid
 from typing import Literal, Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
-from app.services.answer_generator import generate_answers_batch
+from app.services.answer_generator import (
+    generate_answers_batch,
+    stream_single_answer_sync,
+)
 from app.services.extractor import extract_questions_with_gemini
 from app.services.paper_chat import run_paper_chat
 from app.services.pdf_engine import generate_revision_pdf
@@ -623,4 +627,383 @@ async def chat_with_paper(
     except Exception as exc:
         logger.error("paper_chat_failed", paper_id=paper_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Chat failed: {exc}")
+
+
+def _sse_event(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+class StreamPipelineRequest(BaseModel):
+    user_instruction: str = ""
+    layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = None
+    density: Optional[Literal["compact", "comfort"]] = None
+
+
+@router.post("/{paper_id}/stream-pipeline")
+async def stream_paper_pipeline(
+    paper_id: str,
+    request: Request,
+    payload: Optional[StreamPipelineRequest] = None,
+):
+    """Stream Extract -> Token-by-token Answer Generation -> Micro PDF Export via SSE."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    supabase = get_supabase_client()
+
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+    if not job_id:
+        run_res = (
+            supabase.table("pipeline_runs")
+            .insert({"paper_id": paper_id, "trace_id": trace_id, "status": "extracting"})
+            .execute()
+        )
+        job_id = run_res.data[0]["id"]
+
+    layout_mode = (payload.layout_mode if payload and payload.layout_mode else paper.get("layout_mode")) or "2x2_a4"
+    density = (payload.density if payload and payload.density else paper.get("density")) or "compact"
+    user_instruction = (payload.user_instruction if payload else "") or ""
+
+    async def event_generator():
+        total_start = time.perf_counter()
+        extract_ms = 0
+        generate_ms = 0
+        render_ms = 0
+        try:
+            # Stage 1: Extract
+            update_pipeline_run(job_id, status="extracting", trace_id=trace_id)
+            yield _sse_event({
+                "type": "status",
+                "stage": "extracting",
+                "message": "Reading question paper & preserving exact numbering...",
+            })
+            t0 = time.perf_counter()
+            file_bytes = await asyncio.to_thread(
+                supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download,
+                paper["source_file_path"],
+            )
+            pages = await asyncio.to_thread(
+                prepare_paper_images, file_bytes, paper["source_file_type"]
+            )
+            extracted = await asyncio.to_thread(
+                extract_questions_with_gemini,
+                pages=pages,
+                paper_id=paper_id,
+                job_id=job_id,
+                trace_id=trace_id,
+            )
+
+            supabase.table("questions").delete().eq("paper_id", paper_id).execute()
+            rows_to_insert = [
+                {
+                    "paper_id": paper_id,
+                    "order_index": idx,
+                    "section": q.section,
+                    "original_number": q.original_number,
+                    "marks": q.marks,
+                    "is_or_choice": q.is_or_choice,
+                    "question_text": q.question_text,
+                    "is_selected": True,
+                }
+                for idx, q in enumerate(extracted)
+            ]
+            inserted = []
+            if rows_to_insert:
+                q_res = supabase.table("questions").insert(rows_to_insert).execute()
+                inserted = q_res.data or []
+
+            extract_ms = round((time.perf_counter() - t0) * 1000)
+            update_pipeline_run(
+                job_id,
+                status="extracted",
+                page_count=len(pages),
+                questions_extracted=len(inserted),
+                extract_ms=extract_ms,
+            )
+            yield _sse_event({
+                "type": "questions",
+                "page_count": len(pages),
+                "questions": inserted,
+            })
+
+            if not inserted:
+                raise RuntimeError("No readable questions found in the uploaded file.")
+
+            # Stage 2: Stream answers one-by-one in exact sequence
+            update_pipeline_run(job_id, status="generating", trace_id=trace_id)
+            t1 = time.perf_counter()
+            loop = asyncio.get_running_loop()
+
+            for idx, q in enumerate(inserted):
+                yield _sse_event({
+                    "type": "answer_start",
+                    "question_id": q["id"],
+                    "original_number": q["original_number"],
+                    "index": idx,
+                    "total": len(inserted),
+                })
+
+                queue: asyncio.Queue[tuple[str, str | Exception | None]] = asyncio.Queue()
+
+                def _produce(question_obj: dict):
+                    try:
+                        for chunk in stream_single_answer_sync(
+                            question=question_obj,
+                            subject=paper.get("subject") or "General",
+                            exam_mode=paper.get("exam_mode") or "university",
+                            paper_id=paper_id,
+                            job_id=job_id,
+                            trace_id=trace_id,
+                            user_instruction=user_instruction,
+                        ):
+                            loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                        loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
+                    except Exception as err:
+                        loop.call_soon_threadsafe(queue.put_nowait, ("error", err))
+
+                producer_task = asyncio.create_task(asyncio.to_thread(_produce, q))
+                chunks: list[str] = []
+                while True:
+                    kind, val = await queue.get()
+                    if kind == "chunk" and isinstance(val, str):
+                        chunks.append(val)
+                        yield _sse_event({
+                            "type": "answer_delta",
+                            "question_id": q["id"],
+                            "delta": val,
+                        })
+                    elif kind == "error":
+                        await producer_task
+                        raise val if isinstance(val, Exception) else RuntimeError(str(val))
+                    elif kind == "end":
+                        break
+                await producer_task
+
+                full_md = "".join(chunks).strip()
+                supabase.table("questions").update({"answer_md": full_md}).eq("id", q["id"]).execute()
+                q["answer_md"] = full_md
+                yield _sse_event({
+                    "type": "answer_done",
+                    "question_id": q["id"],
+                    "answer_md": full_md,
+                })
+
+            generate_ms = round((time.perf_counter() - t1) * 1000)
+            update_pipeline_run(job_id, status="generated", generate_ms=generate_ms)
+
+            # Stage 3: Micro PDF Rendering
+            update_pipeline_run(job_id, status="rendering", trace_id=trace_id)
+            yield _sse_event({
+                "type": "status",
+                "stage": "rendering",
+                "message": "Packing answers into 2×2 A4 micro-pages PDF...",
+            })
+            t2 = time.perf_counter()
+            pdf_bytes, sheet_count, mini_page_count = await generate_revision_pdf(
+                paper_title=paper.get("title") or "Last Revision",
+                questions=inserted,
+                layout_mode=layout_mode,
+                density=density,
+            )
+            export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
+            supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+                path=export_path,
+                file=pdf_bytes,
+                file_options={"content-type": "application/pdf", "upsert": "true"},
+            )
+            supabase.table("papers").update(
+                {
+                    "output_pdf_path": export_path,
+                    "layout_mode": layout_mode,
+                    "density": density,
+                }
+            ).eq("id", paper_id).execute()
+
+            render_ms = round((time.perf_counter() - t2) * 1000)
+            total_ms = round((time.perf_counter() - total_start) * 1000)
+            update_pipeline_run(
+                job_id,
+                status="completed",
+                render_ms=render_ms,
+                total_ms=total_ms,
+                failed_stage=None,
+                error_message=None,
+            )
+
+            yield _sse_event({
+                "type": "pdf_ready",
+                "layout_mode": layout_mode,
+                "density": density,
+                "sheet_count": sheet_count,
+                "mini_page_count": mini_page_count,
+                "render_ms": render_ms,
+                "download_url": f"/api/papers/{paper_id}/download-pdf?layout_mode={layout_mode}",
+            })
+            yield _sse_event({"type": "done", "trace_id": trace_id})
+
+        except Exception as exc:
+            update_pipeline_run(
+                job_id,
+                status="failed",
+                extract_ms=extract_ms or None,
+                generate_ms=generate_ms or None,
+                render_ms=render_ms or None,
+                failed_stage="stream_pipeline",
+                error_message=str(exc)[:500],
+            )
+            logger.error("stream_pipeline_failed", paper_id=paper_id, error=str(exc))
+            yield _sse_event({"type": "error", "message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class ChatStreamRequest(BaseModel):
+    message: str
+    history: list[ChatMessageItem] = []
+    layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = None
+    density: Optional[Literal["compact", "comfort"]] = None
+
+
+@router.post("/{paper_id}/chat-stream")
+async def chat_stream_with_paper(
+    paper_id: str,
+    payload: ChatStreamRequest,
+    request: Request,
+):
+    """Stream ChatGPT-style edits/replies and auto-regenerate the Micro PDF when answers change."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    user_msg = payload.message.strip()
+    if not user_msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    supabase = get_supabase_client()
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    q_res = (
+        supabase.table("questions")
+        .select("*")
+        .eq("paper_id", paper_id)
+        .order("order_index")
+        .execute()
+    )
+    questions = q_res.data or []
+    valid_ids = {q["id"] for q in questions}
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+
+    layout_mode = payload.layout_mode or paper.get("layout_mode") or "2x2_a4"
+    density = payload.density or paper.get("density") or "compact"
+
+    async def event_generator():
+        try:
+            yield _sse_event({
+                "type": "status",
+                "stage": "chatting",
+                "message": "Thinking & updating your revision notes...",
+            })
+            chat_result = await asyncio.to_thread(
+                run_paper_chat,
+                message=user_msg,
+                history=[m.model_dump() for m in payload.history],
+                paper=paper,
+                questions=questions,
+                job_id=job_id,
+                trace_id=trace_id,
+            )
+
+            updated_ids: list[str] = []
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for upd in chat_result.updates:
+                if upd.question_id in valid_ids and upd.answer_md.strip():
+                    supabase.table("questions").update(
+                        {"answer_md": upd.answer_md.strip(), "updated_at": now_iso}
+                    ).eq("id", upd.question_id).execute()
+                    updated_ids.append(upd.question_id)
+
+            refreshed_res = (
+                supabase.table("questions")
+                .select("*")
+                .eq("paper_id", paper_id)
+                .order("order_index")
+                .execute()
+            )
+            refreshed = refreshed_res.data or []
+
+            yield _sse_event({
+                "type": "chat_reply",
+                "reply": chat_result.reply,
+                "updated_question_ids": updated_ids,
+                "questions": refreshed,
+            })
+
+            if updated_ids:
+                yield _sse_event({
+                    "type": "status",
+                    "stage": "rendering",
+                    "message": "Updating 2×2 A4 micro-pages PDF...",
+                })
+                pdf_bytes, sheet_count, mini_page_count = await generate_revision_pdf(
+                    paper_title=paper.get("title") or "Last Revision",
+                    questions=refreshed,
+                    layout_mode=layout_mode,
+                    density=density,
+                )
+                export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
+                supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+                    path=export_path,
+                    file=pdf_bytes,
+                    file_options={"content-type": "application/pdf", "upsert": "true"},
+                )
+                supabase.table("papers").update(
+                    {
+                        "output_pdf_path": export_path,
+                        "layout_mode": layout_mode,
+                        "density": density,
+                    }
+                ).eq("id", paper_id).execute()
+
+                yield _sse_event({
+                    "type": "pdf_ready",
+                    "layout_mode": layout_mode,
+                    "density": density,
+                    "sheet_count": sheet_count,
+                    "mini_page_count": mini_page_count,
+                    "download_url": f"/api/papers/{paper_id}/download-pdf?layout_mode={layout_mode}",
+                })
+
+            yield _sse_event({"type": "done", "trace_id": trace_id})
+        except Exception as exc:
+            logger.error("chat_stream_failed", paper_id=paper_id, error=str(exc))
+            yield _sse_event({"type": "error", "message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 

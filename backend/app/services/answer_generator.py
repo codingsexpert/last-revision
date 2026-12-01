@@ -153,6 +153,110 @@ def _generate_single_sync(
     raise RuntimeError(f"Answer generation failed for {question.get('id')}: {last_error}")
 
 
+def stream_single_answer_sync(
+    *,
+    question: dict,
+    subject: str,
+    exam_mode: str,
+    paper_id: str,
+    job_id: Optional[str],
+    trace_id: str,
+    user_instruction: str = "",
+):
+    """
+    Yield text chunks from Gemini streaming API with automatic model fallback,
+    and log telemetry once finished.
+    """
+    if not settings.GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    client = genai.Client(
+        api_key=settings.GEMINI_API_KEY,
+        http_options=types.HttpOptions(timeout=30_000),
+    )
+    primary_model = settings.GEMINI_ANSWER_MODEL
+    candidate_models = get_candidate_models(primary_model)
+
+    marks_guide = build_marks_instruction(question.get("marks"), exam_mode, subject)
+    custom_note = (
+        f"\nAdditional User Instruction (follow strictly, including language such as Hinglish if requested):\n{user_instruction}\n"
+        if user_instruction.strip()
+        else ""
+    )
+    user_prompt = (
+        f"{marks_guide}{custom_note}\n\n"
+        f"Question ({question.get('original_number', '')}):\n"
+        f"{question.get('question_text', '')}"
+    )
+
+    last_error: Optional[Exception] = None
+    for attempt, model_name in enumerate(candidate_models):
+        start = time.perf_counter()
+        full_chunks: list[str] = []
+        input_tokens = 0
+        output_tokens = 0
+        try:
+            stream = client.models.generate_content_stream(
+                model=model_name,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=ANSWER_SYSTEM_PROMPT,
+                    temperature=0.3,
+                ),
+            )
+            for chunk in stream:
+                usage = getattr(chunk, "usage_metadata", None)
+                if usage:
+                    input_tokens = getattr(usage, "prompt_token_count", input_tokens) or input_tokens
+                    output_tokens = getattr(usage, "candidates_token_count", output_tokens) or output_tokens
+                text = getattr(chunk, "text", None)
+                if text:
+                    full_chunks.append(text)
+                    yield text
+
+            latency_ms = round((time.perf_counter() - start) * 1000)
+            log_ai_call(
+                job_id=job_id,
+                paper_id=paper_id,
+                trace_id=trace_id,
+                stage="answer",
+                model_name=model_name,
+                prompt_version=PROMPT_VERSION,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=latency_ms,
+                retry_count=attempt,
+                http_status=200,
+            )
+            return
+        except Exception as exc:
+            # If we already yielded chunks mid-stream, don't duplicate output on retry
+            if full_chunks:
+                raise
+            latency_ms = round((time.perf_counter() - start) * 1000)
+            last_error = exc
+            err_str = str(exc)
+            status_code = 429 if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str else 500
+            log_ai_call(
+                job_id=job_id,
+                paper_id=paper_id,
+                trace_id=trace_id,
+                stage="answer",
+                model_name=model_name,
+                prompt_version=PROMPT_VERSION,
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                retry_count=attempt,
+                http_status=status_code,
+                error_message=err_str[:500],
+            )
+            if attempt < len(candidate_models) - 1:
+                time.sleep(min(2 ** attempt, 3))
+
+    raise RuntimeError(f"Streaming answer generation failed for {question.get('id')}: {last_error}")
+
+
 async def generate_answers_batch(
     *,
     questions: list[dict],

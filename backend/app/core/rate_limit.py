@@ -15,6 +15,8 @@ RATE_LIMITED_SUFFIXES = (
     "/export-pdf",
     "/regenerate",
     "/chat",
+    "/stream-pipeline",
+    "/chat-stream",
 )
 
 

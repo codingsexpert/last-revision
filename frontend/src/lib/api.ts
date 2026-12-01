@@ -27,6 +27,7 @@ export interface PaperRecord {
   source_file_type: string;
   layout_mode: "2x2_a4" | "a6_booklet";
   density: "compact" | "comfort";
+  output_pdf_path?: string | null;
   created_at: string;
   pipeline_runs?: Array<{
     id: string;
@@ -265,6 +266,112 @@ export async function sendPaperChat(
     throw new Error(data.detail || `Chat failed (${res.status})`);
   }
   return data;
+}
+
+export type StreamEvent =
+  | { type: "status"; stage?: string; message: string }
+  | { type: "questions"; page_count: number; questions: QuestionRecord[] }
+  | {
+      type: "answer_start";
+      question_id: string;
+      original_number: string;
+      index: number;
+      total: number;
+    }
+  | { type: "answer_delta"; question_id: string; delta: string }
+  | { type: "answer_done"; question_id: string; answer_md: string }
+  | {
+      type: "chat_reply";
+      reply: string;
+      updated_question_ids: string[];
+      questions: QuestionRecord[];
+    }
+  | {
+      type: "pdf_ready";
+      layout_mode: "2x2_a4" | "a6_booklet";
+      density: "compact" | "comfort";
+      sheet_count: number;
+      mini_page_count: number;
+      render_ms?: number;
+      download_url: string;
+    }
+  | { type: "done"; trace_id?: string }
+  | { type: "error"; message: string };
+
+async function consumeSseStream(
+  url: string,
+  body: unknown,
+  onEvent: (ev: StreamEvent) => void
+): Promise<void> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.detail || `Stream failed (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+
+    for (const part of parts) {
+      const line = part
+        .split("\n")
+        .find((l) => l.startsWith("data: "));
+      if (!line) continue;
+      const jsonStr = line.slice(6).trim();
+      if (!jsonStr) continue;
+      try {
+        onEvent(JSON.parse(jsonStr) as StreamEvent);
+      } catch {
+        // Skip malformed chunk
+      }
+    }
+  }
+}
+
+export async function streamPaperPipeline(
+  paperId: string,
+  params: {
+    user_instruction?: string;
+    layout_mode?: "2x2_a4" | "a6_booklet";
+    density?: "compact" | "comfort";
+  },
+  onEvent: (ev: StreamEvent) => void
+): Promise<void> {
+  return consumeSseStream(
+    `${API_BASE_URL}/api/papers/${paperId}/stream-pipeline`,
+    params,
+    onEvent
+  );
+}
+
+export async function streamPaperChat(
+  paperId: string,
+  params: {
+    message: string;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    layout_mode?: "2x2_a4" | "a6_booklet";
+    density?: "compact" | "comfort";
+  },
+  onEvent: (ev: StreamEvent) => void
+): Promise<void> {
+  return consumeSseStream(
+    `${API_BASE_URL}/api/papers/${paperId}/chat-stream`,
+    params,
+    onEvent
+  );
 }
 
 export interface ObservabilitySummary {

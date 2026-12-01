@@ -1,46 +1,76 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
-  ArrowRight,
+  ArrowUp,
   BookOpen,
-  Check,
+  Download,
+  ExternalLink,
   FileText,
   Grid2x2,
-  SlidersHorizontal,
-  UploadCloud,
+  Menu,
+  Paperclip,
+  Plus,
   X,
 } from "lucide-react";
 import {
+  exportPaperPdf,
   fetchBackendHealth,
+  getPaperDetails,
+  getPdfDownloadUrl,
   listPapers,
+  streamPaperChat,
+  streamPaperPipeline,
   uploadPaper,
   type HealthResponse,
   type PaperRecord,
-  type UploadPaperResponse,
+  type QuestionRecord,
+  type StreamEvent,
 } from "@/lib/api";
+import { AnswerRenderer } from "@/components/AnswerRenderer";
 import { LastRevisionStage } from "@/components/LastRevisionStage";
+import { SheetPreview } from "@/components/SheetPreview";
+
+interface PdfAttachment {
+  layout_mode: "2x2_a4" | "a6_booklet";
+  sheet_count: number;
+  mini_page_count: number;
+  download_url: string;
+}
+
+interface ThreadMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  fileName?: string;
+  statusText?: string;
+  questions?: QuestionRecord[];
+  pdf?: PdfAttachment;
+  showPreview?: boolean;
+  error?: string;
+}
 
 export default function Home() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [loadingHealth, setLoadingHealth] = useState(true);
-
   const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const [activePaper, setActivePaper] = useState<PaperRecord | null>(null);
+  const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  const [busy, setBusy] = useState(false);
+
   const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [title, setTitle] = useState("");
-  const [subject, setSubject] = useState("");
-  const [examMode, setExamMode] = useState("university");
+  const [input, setInput] = useState("");
   const [layoutMode, setLayoutMode] = useState<"2x2_a4" | "a6_booklet">("2x2_a4");
   const [density, setDensity] = useState<"compact" | "comfort">("compact");
 
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadResult, setUploadResult] = useState<UploadPaperResponse | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadPapers = useCallback(async () => {
+  const refreshPapers = useCallback(async () => {
     try {
       const items = await listPapers();
       setPapers(items);
@@ -64,268 +94,693 @@ export default function Home() {
         }
       })
       .catch(() => {
-        if (!active) return;
-        setHealth(null);
-      })
-      .finally(() => {
-        if (active) setLoadingHealth(false);
+        if (active) setHealth(null);
       });
     return () => {
       active = false;
     };
   }, []);
 
-  const handleFileSelect = (selected: File | null) => {
-    setUploadError(null);
-    setUploadResult(null);
-    setFile(selected);
-    if (selected && !title.trim()) {
-      setTitle(selected.name.replace(/\.[^/.]+$/, ""));
+  useEffect(() => {
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [messages]);
+
+  const startNewChat = () => {
+    if (busy) return;
+    setActivePaper(null);
+    setMessages([]);
+    setFile(null);
+    setInput("");
+  };
+
+  const openExistingPaper = async (paperId: string) => {
+    if (busy) return;
+    try {
+      const details = await getPaperDetails(paperId);
+      setActivePaper(details.paper);
+      setLayoutMode(details.paper.layout_mode || "2x2_a4");
+      setDensity(details.paper.density || "compact");
+
+      const qs = details.questions || [];
+      const hasAnswers = qs.some((q) => q.answer_md);
+      const msgs: ThreadMessage[] = [
+        {
+          id: `u-${paperId}`,
+          role: "user",
+          text: `Loaded ${details.paper.title}`,
+          fileName: `${details.paper.title}.${details.paper.source_file_type}`,
+        },
+        {
+          id: `a-${paperId}`,
+          role: "assistant",
+          text: hasAnswers
+            ? `Ready (${qs.length} questions). Ask below to edit in English or Hinglish.`
+            : `${qs.length} questions loaded.`,
+          questions: qs,
+          pdf: details.paper.output_pdf_path
+            ? {
+                layout_mode: details.paper.layout_mode || "2x2_a4",
+                sheet_count: Math.max(1, Math.ceil(qs.length / 8)),
+                mini_page_count: Math.max(1, Math.ceil(qs.length / 2)),
+                download_url: `/api/papers/${paperId}/download-pdf?layout_mode=${
+                  details.paper.layout_mode || "2x2_a4"
+                }`,
+              }
+            : undefined,
+        },
+      ];
+      setMessages(msgs);
+    } catch {
+      // Ignore transient error
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!file) {
-      setUploadError("Select a PDF or image first.");
+  const updateAssistantMsg = (
+    msgId: string,
+    updater: (m: ThreadMessage) => ThreadMessage
+  ) => {
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? updater(m) : m)));
+  };
+
+  const handleStreamEvent = (msgId: string, ev: StreamEvent) => {
+    if (ev.type === "status") {
+      updateAssistantMsg(msgId, (m) => ({ ...m, statusText: ev.message }));
+    } else if (ev.type === "questions") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: `Extracted ${ev.questions.length} questions — streaming answers...`,
+        questions: ev.questions,
+      }));
+    } else if (ev.type === "answer_start") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: `Answering ${ev.original_number} (${ev.index + 1}/${ev.total})...`,
+      }));
+    } else if (ev.type === "answer_delta") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        questions: (m.questions || []).map((q) =>
+          q.id === ev.question_id
+            ? { ...q, answer_md: (q.answer_md || "") + ev.delta }
+            : q
+        ),
+      }));
+    } else if (ev.type === "answer_done") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        questions: (m.questions || []).map((q) =>
+          q.id === ev.question_id ? { ...q, answer_md: ev.answer_md } : q
+        ),
+      }));
+    } else if (ev.type === "chat_reply") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        text: ev.reply,
+        questions: ev.updated_question_ids.length > 0 ? ev.questions : m.questions,
+      }));
+    } else if (ev.type === "pdf_ready") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: undefined,
+        pdf: {
+          layout_mode: ev.layout_mode,
+          sheet_count: ev.sheet_count,
+          mini_page_count: ev.mini_page_count,
+          download_url: ev.download_url,
+        },
+      }));
+    } else if (ev.type === "done") {
+      updateAssistantMsg(msgId, (m) => ({ ...m, statusText: undefined }));
+    } else if (ev.type === "error") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: undefined,
+        error: ev.message,
+      }));
+    }
+  };
+
+  const handleSend = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? input).trim();
+    if (busy) return;
+    if (!file && !prompt) return;
+
+    // Case 1: New paper uploaded (or attached) -> Upload + Stream Extract -> Answers -> Micro PDF
+    if (file) {
+      const selectedFile = file;
+      const userMsgId = `u-${Date.now()}`;
+      const assistantMsgId = `a-${Date.now()}`;
+      const userText =
+        prompt || "Extract all questions, generate answers & build 2×2 micro PDF";
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: "user",
+          text: userText,
+          fileName: selectedFile.name,
+        },
+        {
+          id: assistantMsgId,
+          role: "assistant",
+          text: "",
+          statusText: "Uploading question paper...",
+          questions: [],
+        },
+      ]);
+      setFile(null);
+      if (!promptOverride) setInput("");
+      setBusy(true);
+
+      try {
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+        formData.append(
+          "title",
+          selectedFile.name.replace(/\.[^/.]+$/, "") || "Revision Paper"
+        );
+        formData.append("subject", "General");
+        formData.append("exam_mode", "university");
+        formData.append("layout_mode", layoutMode);
+        formData.append("density", density);
+
+        const uploaded = await uploadPaper(formData);
+        setActivePaper(uploaded.paper);
+        refreshPapers();
+
+        await streamPaperPipeline(
+          uploaded.paper.id,
+          {
+            user_instruction: prompt,
+            layout_mode: layoutMode,
+            density,
+          },
+          (ev) => handleStreamEvent(assistantMsgId, ev)
+        );
+        refreshPapers();
+      } catch (err) {
+        updateAssistantMsg(assistantMsgId, (m) => ({
+          ...m,
+          statusText: undefined,
+          error: err instanceof Error ? err.message : "Pipeline failed",
+        }));
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
-    setUploading(true);
-    setUploadError(null);
-    setUploadResult(null);
+    // Case 2: Follow-up Chat on active paper (English or Hinglish edits + auto Micro PDF)
+    if (!activePaper) {
+      setMessages((prev) => [
+        ...prev,
+        { id: `u-${Date.now()}`, role: "user", text: prompt },
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: "Please attach a question paper PDF or image first using the clip button below, or pick a paper from the sidebar.",
+        },
+      ]);
+      if (!promptOverride) setInput("");
+      return;
+    }
+
+    const userMsgId = `u-${Date.now()}`;
+    const assistantMsgId = `a-${Date.now()}`;
+    const history = messages
+      .filter((m) => m.text)
+      .slice(-8)
+      .map((m) => ({ role: m.role, content: m.text }));
+
+    setMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: "user", text: prompt },
+      {
+        id: assistantMsgId,
+        role: "assistant",
+        text: "",
+        statusText: "Thinking...",
+      },
+    ]);
+    if (!promptOverride) setInput("");
+    setBusy(true);
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("title", title.trim() || file.name);
-      formData.append("subject", subject.trim() || "General");
-      formData.append("exam_mode", examMode);
-      formData.append("layout_mode", layoutMode);
-      formData.append("density", density);
-
-      const res = await uploadPaper(formData);
-      setUploadResult(res);
-      setFile(null);
-      setTitle("");
-      setSubject("");
-      await loadPapers();
+      await streamPaperChat(
+        activePaper.id,
+        {
+          message: prompt,
+          history,
+          layout_mode: layoutMode,
+          density,
+        },
+        (ev) => handleStreamEvent(assistantMsgId, ev)
+      );
+      refreshPapers();
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Upload failed");
+      updateAssistantMsg(assistantMsgId, (m) => ({
+        ...m,
+        statusText: undefined,
+        error: err instanceof Error ? err.message : "Chat failed",
+      }));
     } finally {
-      setUploading(false);
+      setBusy(false);
+    }
+  };
+
+  const handleExportSwitch = async (
+    msgId: string,
+    mode: "2x2_a4" | "a6_booklet"
+  ) => {
+    if (!activePaper || busy) return;
+    setBusy(true);
+    updateAssistantMsg(msgId, (m) => ({
+      ...m,
+      statusText:
+        mode === "a6_booklet"
+          ? "Generating A6 Pocket Booklet PDF..."
+          : "Generating 2×2 A4 Micro PDF...",
+    }));
+    try {
+      const res = await exportPaperPdf(activePaper.id, mode, density);
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: undefined,
+        pdf: {
+          layout_mode: res.layout_mode,
+          sheet_count: res.sheet_count,
+          mini_page_count: res.mini_page_count,
+          download_url: res.download_url,
+        },
+      }));
+      window.open(getPdfDownloadUrl(res.download_url), "_blank", "noopener");
+    } catch (err) {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        statusText: undefined,
+        error: err instanceof Error ? err.message : "PDF export failed",
+      }));
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <div className="studio-bg min-h-screen text-zinc-900">
-      {/* Floating Frosted Navigation Bar */}
-      <div className="sticky top-0 z-30 px-4 pt-3.5 sm:px-6">
-        <header className="studio-nav mx-auto flex max-w-5xl items-center justify-between rounded-2xl px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white shadow-sm">
-              <Grid2x2 size={16} strokeWidth={2} />
+    <div
+      className="studio-bg flex h-screen overflow-hidden text-zinc-900"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        const dropped = e.dataTransfer.files?.[0] || null;
+        if (dropped) setFile(dropped);
+      }}
+    >
+      {/* Collapsible ChatGPT-Style Sidebar */}
+      {sidebarOpen && (
+        <aside className="hidden w-64 shrink-0 flex-col border-r border-black/[0.06] bg-white/65 backdrop-blur-xl md:flex">
+          <div className="flex items-center justify-between px-4 py-3.5">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white">
+                <Grid2x2 size={14} />
+              </div>
+              <span className="text-xs font-semibold text-zinc-900">
+                Last Revision
+              </span>
             </div>
-            <span className="text-sm font-semibold tracking-tight text-zinc-900">
-              Last Revision
+            <button
+              onClick={startNewChat}
+              className="studio-btn-secondary flex h-7 w-7 items-center justify-center rounded-lg"
+              title="New Revision"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-1 overflow-y-auto px-2.5 py-2">
+            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Recent Papers
+            </div>
+            {papers.length === 0 ? (
+              <p className="px-2 py-2 text-[11px] text-zinc-400">
+                No papers yet
+              </p>
+            ) : (
+              papers.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => openExistingPaper(p.id)}
+                  className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                    activePaper?.id === p.id
+                      ? "bg-white font-semibold text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_3px_rgba(0,0,0,0.04)]"
+                      : "text-zinc-600 hover:bg-white/60 hover:text-zinc-900"
+                  }`}
+                >
+                  <FileText size={13} className="shrink-0 text-zinc-400" />
+                  <span className="truncate">{p.title}</span>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="border-t border-black/[0.06] p-3 text-[11px] text-zinc-500">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-zinc-500">Paper-Sync AI</span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  health
+                    ? "bg-emerald-500/12 text-emerald-700"
+                    : "bg-rose-500/12 text-rose-700"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    health ? "bg-emerald-500" : "bg-rose-500"
+                  }`}
+                />
+                {health ? "Online" : "Offline"}
+              </span>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Main Chat Workspace */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Minimal Studio Bar */}
+        <header className="flex items-center justify-between border-b border-black/[0.05] bg-white/55 px-4 py-2.5 backdrop-blur-md">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="studio-btn-secondary hidden h-8 w-8 items-center justify-center rounded-lg md:flex"
+              aria-label="Toggle sidebar"
+            >
+              <Menu size={14} />
+            </button>
+            <span className="text-xs font-semibold text-zinc-800">
+              {activePaper ? activePaper.title : "New Revision Chat"}
             </span>
           </div>
 
           <div className="flex items-center gap-2">
+            {activePaper && (
+              <Link
+                href={`/papers/${activePaper.id}`}
+                className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+              >
+                Edit Studio
+                <ExternalLink size={11} />
+              </Link>
+            )}
             <Link
               href="/observability"
-              className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium"
             >
-              <Activity size={13} className="text-zinc-500" />
-              Telemetry
+              <Activity size={12} />
+              <span className="hidden sm:inline">Telemetry</span>
             </Link>
-
-            {loadingHealth ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-500">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
-                Connecting
-              </span>
-            ) : health ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                Online
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                Offline
-              </span>
-            )}
           </div>
         </header>
-      </div>
 
-      <main className="mx-auto max-w-5xl space-y-8 px-4 py-8 sm:px-6">
-        {/* Minimal Editorial Hero + Stageshow Product Showcase */}
-        <section className="text-center">
-          <h2 className="text-3xl font-bold tracking-tight text-zinc-900 sm:text-4xl">
-            Pocket revision sheets, in one click.
-          </h2>
-          <p className="mx-auto mt-2 max-w-xl text-sm text-zinc-500">
-            Exact paper numbering · Marks-weighted answers · 4 pages per A4
-          </p>
-
-          <div className="mx-auto mt-6 max-w-3xl">
-            <LastRevisionStage />
-          </div>
-        </section>
-
-        {health?.supabase && !health.supabase.schema_ready && (
-          <div className="mx-auto max-w-3xl rounded-xl bg-amber-500/12 px-4 py-3 text-xs text-amber-800 shadow-[0_0_0_1px_rgba(245,158,11,0.25)]">
-            <strong>Schema Pending:</strong> Run{" "}
-            <code className="font-mono">001_initial_schema.sql</code> in
-            Supabase SQL Editor.
-          </div>
-        )}
-
-        {/* Minimal, Ultra-Clean Upload Studio Window */}
-        <section className="studio-window mx-auto max-w-3xl overflow-hidden rounded-2xl">
-          <div className="flex items-center justify-between border-b border-black/[0.06] bg-white/75 px-4 py-2.5">
-            <div className="flex items-center gap-2.5">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
+        {/* Scrollable Chat Thread */}
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+          {messages.length === 0 ? (
+            <div className="mx-auto max-w-3xl space-y-6 pt-2 text-center">
+              <div>
+                <h1 className="text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl">
+                  Drop a question paper. Chat &amp; print in 2×2.
+                </h1>
+                <p className="mt-1.5 text-xs text-zinc-500">
+                  Streams answers live in English (or Hinglish when you ask) and
+                  packs them into micro A4 sheets.
+                </p>
               </div>
-              <span className="text-xs font-medium text-zinc-700">
-                New Revision Sheet
-              </span>
+
+              <LastRevisionStage />
             </div>
-            <span className="text-[11px] text-zinc-400">PDF · PNG · JPG</span>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4 p-5">
-            {/* Minimal Dropzone */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                const dropped = e.dataTransfer.files?.[0] || null;
-                handleFileSelect(dropped);
-              }}
-              className={`studio-well relative flex flex-col items-center justify-center rounded-xl border border-dashed py-9 px-4 text-center transition-all ${
-                dragActive
-                  ? "border-[#0a6de6] bg-[#0a6de6]/[0.05]"
-                  : file
-                  ? "border-emerald-500/45 bg-emerald-500/[0.05]"
-                  : "border-zinc-300/90 hover:border-zinc-400"
-              }`}
-            >
-              <input
-                id="paper-file"
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.webp"
-                className="hidden"
-                onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
-              />
-
-              {file ? (
-                <div className="flex items-center gap-3 rounded-xl bg-white px-4 py-2.5 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_4px_12px_rgba(0,0,0,0.05)]">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-700">
-                    <Check size={15} />
-                  </div>
-                  <div className="text-left">
-                    <div className="max-w-[240px] truncate text-xs font-semibold text-zinc-900">
-                      {file.name}
-                    </div>
-                    <div className="text-[10px] text-zinc-400">
-                      {(file.size / 1024).toFixed(0)} KB
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleFileSelect(null)}
-                    className="ml-1 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-                    aria-label="Remove file"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              ) : (
-                <label
-                  htmlFor="paper-file"
-                  className="flex cursor-pointer flex-col items-center gap-2"
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-5">
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${
+                    m.role === "user" ? "items-end" : "items-start"
+                  }`}
                 >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-zinc-700 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_2px_6px_rgba(0,0,0,0.05)]">
-                    <UploadCloud size={18} />
-                  </div>
-                  <span className="text-xs font-medium text-zinc-700">
-                    Drop question paper or{" "}
-                    <span className="text-[#0a6de6] underline underline-offset-4">
-                      browse
-                    </span>
-                  </span>
-                </label>
-              )}
-            </div>
+                  {m.role === "user" ? (
+                    <div className="max-w-[85%] space-y-1.5 rounded-2xl bg-zinc-900 px-4 py-2.5 text-xs text-white shadow-sm">
+                      {m.fileName && (
+                        <div className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-medium text-zinc-100">
+                          <FileText size={12} />
+                          {m.fileName}
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap leading-relaxed">
+                        {m.text}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="studio-window w-full space-y-4 rounded-2xl p-5">
+                      {m.statusText && (
+                        <div className="inline-flex items-center gap-2 rounded-full bg-[#0a6de6]/10 px-3 py-1 text-[11px] font-medium text-[#0a6de6]">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#0a6de6]" />
+                          {m.statusText}
+                        </div>
+                      )}
 
-            {/* Clean Inline Fields */}
-            <div className="grid gap-2.5 sm:grid-cols-3">
+                      {m.text && (
+                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-800">
+                          {m.text}
+                        </p>
+                      )}
+
+                      {m.error && (
+                        <div className="rounded-xl bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700">
+                          {m.error}
+                        </div>
+                      )}
+
+                      {m.questions && m.questions.length > 0 && (
+                        <div className="space-y-3">
+                          {m.questions.map((q) => (
+                            <div
+                              key={q.id}
+                              className="studio-well rounded-xl p-3.5"
+                            >
+                              <div className="mb-1.5 flex items-center gap-2">
+                                <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-white">
+                                  {q.original_number}
+                                </span>
+                                {q.marks != null && (
+                                  <span className="text-[11px] font-medium text-zinc-500">
+                                    [{q.marks}M]
+                                  </span>
+                                )}
+                                <span className="truncate text-[11px] text-zinc-500">
+                                  {q.question_text}
+                                </span>
+                              </div>
+                              {q.answer_md ? (
+                                <AnswerRenderer
+                                  markdown={q.answer_md}
+                                  theme="paper"
+                                />
+                              ) : (
+                                <div className="text-[11px] italic text-zinc-400">
+                                  Waiting in queue...
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {m.pdf && (
+                        <div className="space-y-3 border-t border-black/[0.06] pt-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-500/10 p-3.5">
+                            <div className="flex items-center gap-2.5">
+                              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                                <Grid2x2 size={16} />
+                              </div>
+                              <div>
+                                <div className="text-xs font-semibold text-zinc-900">
+                                  {m.pdf.layout_mode === "2x2_a4"
+                                    ? "2×2 A4 Micro PDF Ready"
+                                    : "A6 Pocket Booklet PDF Ready"}
+                                </div>
+                                <div className="text-[11px] text-zinc-600">
+                                  {m.pdf.sheet_count} A4 sheet(s) ·{" "}
+                                  {m.pdf.mini_page_count} micro-page(s)
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <a
+                                href={getPdfDownloadUrl(m.pdf.download_url)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="studio-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+                              >
+                                <Download size={13} />
+                                Download PDF
+                              </a>
+                              <button
+                                onClick={() =>
+                                  handleExportSwitch(
+                                    m.id,
+                                    m.pdf?.layout_mode === "2x2_a4"
+                                      ? "a6_booklet"
+                                      : "2x2_a4"
+                                  )
+                                }
+                                className="studio-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                              >
+                                <BookOpen size={12} />
+                                {m.pdf.layout_mode === "2x2_a4"
+                                  ? "Make A6 Booklet"
+                                  : "Make 2×2 A4"}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  updateAssistantMsg(m.id, (cur) => ({
+                                    ...cur,
+                                    showPreview: !cur.showPreview,
+                                  }))
+                                }
+                                className="studio-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                              >
+                                {m.showPreview ? "Hide Preview" : "Preview 2×2"}
+                              </button>
+                            </div>
+                          </div>
+
+                          {m.showPreview && m.questions && (
+                            <SheetPreview
+                              questions={m.questions}
+                              layoutMode={m.pdf.layout_mode}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom ChatGPT-Style Composer */}
+        <div className="px-4 pb-4 pt-2 sm:px-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSend();
+            }}
+            className={`studio-window mx-auto max-w-3xl rounded-2xl p-3 transition ${
+              dragActive ? "ring-2 ring-[#0a6de6]" : ""
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
+              className="hidden"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+
+            {file && (
+              <div className="mb-2 inline-flex items-center gap-2 rounded-xl bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-800">
+                <FileText size={13} className="text-[#0a6de6]" />
+                <span className="max-w-[220px] truncate">{file.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setFile(null)}
+                  className="text-zinc-400 hover:text-zinc-700"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={busy}
+                className="studio-btn-secondary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                title="Attach PDF or Image"
+              >
+                <Paperclip size={15} />
+              </button>
+
               <input
                 type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Paper title"
-                className="studio-input rounded-lg px-3 py-2 text-xs sm:col-span-2"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                disabled={busy}
+                placeholder={
+                  activePaper
+                    ? "Ask to edit answers (e.g. hinglish me bna de, 1.(a) short kar)..."
+                    : "Attach question paper (PDF/Image) or add instruction (e.g. Hinglish me bna)..."
+                }
+                className="flex-1 bg-transparent px-2 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
               />
-              <input
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="Subject (optional)"
-                className="studio-input rounded-lg px-3 py-2 text-xs"
-              />
+
+              <button
+                type="submit"
+                disabled={busy || (!file && !input.trim())}
+                className="studio-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-35"
+                aria-label="Send"
+              >
+                <ArrowUp size={15} />
+              </button>
             </div>
 
-            {/* Compact Control Dock */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="studio-segmented inline-flex rounded-lg p-0.5">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2">
+              <div className="flex items-center gap-1.5">
+                <div className="studio-segmented inline-flex rounded-lg p-0.5 text-[10px]">
                   <button
                     type="button"
                     onClick={() => setLayoutMode("2x2_a4")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       layoutMode === "2x2_a4"
                         ? "studio-segment-active"
-                        : "text-zinc-500 hover:text-zinc-800"
+                        : "text-zinc-500"
                     }`}
                   >
-                    <Grid2x2 size={12} />
                     2×2 A4
                   </button>
                   <button
                     type="button"
                     onClick={() => setLayoutMode("a6_booklet")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       layoutMode === "a6_booklet"
                         ? "studio-segment-active"
-                        : "text-zinc-500 hover:text-zinc-800"
+                        : "text-zinc-500"
                     }`}
                   >
-                    <BookOpen size={12} />
                     A6 Booklet
                   </button>
                 </div>
 
-                <div className="studio-segmented inline-flex rounded-lg p-0.5">
+                <div className="studio-segmented inline-flex rounded-lg p-0.5 text-[10px]">
                   <button
                     type="button"
                     onClick={() => setDensity("compact")}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       density === "compact"
                         ? "studio-segment-active"
-                        : "text-zinc-500 hover:text-zinc-800"
+                        : "text-zinc-500"
                     }`}
                   >
                     Compact
@@ -333,123 +788,41 @@ export default function Home() {
                   <button
                     type="button"
                     onClick={() => setDensity("comfort")}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       density === "comfort"
                         ? "studio-segment-active"
-                        : "text-zinc-500 hover:text-zinc-800"
+                        : "text-zinc-500"
                     }`}
                   >
                     Comfort
                   </button>
                 </div>
+              </div>
 
-                <div className="relative inline-flex items-center">
-                  <SlidersHorizontal
-                    size={11}
-                    className="pointer-events-none absolute left-2.5 text-zinc-400"
-                  />
-                  <select
-                    value={examMode}
-                    onChange={(e) => setExamMode(e.target.value)}
-                    aria-label="Exam mode"
-                    className="studio-input rounded-lg py-1 pl-7 pr-2.5 text-[11px] font-medium text-zinc-700"
+              {activePaper && !busy && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSend("Convert all answers to Hinglish")}
+                    className="rounded-full bg-black/[0.045] px-2.5 py-0.5 text-[10px] font-medium text-zinc-600 hover:bg-black/[0.08] hover:text-zinc-900"
                   >
-                    <option value="university">University</option>
-                    <option value="board">Board</option>
-                    <option value="competitive">Competitive</option>
-                  </select>
+                    Hinglish me bna
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSend("Make all answers shorter for quick revision")
+                    }
+                    className="rounded-full bg-black/[0.045] px-2.5 py-0.5 text-[10px] font-medium text-zinc-600 hover:bg-black/[0.08] hover:text-zinc-900"
+                  >
+                    Shorten all
+                  </button>
                 </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={uploading || !file}
-                className="studio-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {uploading ? (
-                  "Uploading..."
-                ) : (
-                  <>
-                    Continue
-                    <ArrowRight size={13} />
-                  </>
-                )}
-              </button>
+              )}
             </div>
-
-            {uploadError && (
-              <div className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-700">
-                {uploadError}
-              </div>
-            )}
-
-            {uploadResult && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800">
-                <span className="font-medium">Paper ready for extraction</span>
-                <Link
-                  href={`/papers/${uploadResult.paper.id}`}
-                  className="studio-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold"
-                >
-                  Open Studio
-                  <ArrowRight size={12} />
-                </Link>
-              </div>
-            )}
           </form>
-        </section>
-
-        {/* Recent Papers — shown cleanly only when papers exist */}
-        {papers.length > 0 && (
-          <section className="mx-auto max-w-3xl space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-medium text-zinc-500">
-                Recent Papers
-              </span>
-              <button
-                onClick={loadPapers}
-                className="text-[11px] font-medium text-zinc-400 hover:text-zinc-700"
-              >
-                Refresh
-              </button>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {papers.map((p) => {
-                const latestRun = p.pipeline_runs?.[0];
-                return (
-                  <Link
-                    key={p.id}
-                    href={`/papers/${p.id}`}
-                    className="studio-card group flex items-center justify-between rounded-xl px-3.5 py-3 text-xs transition hover:shadow-[0_0_0_1px_rgba(10,109,230,0.35),0_6px_18px_-6px_rgba(10,109,230,0.14)]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5 pr-2">
-                      <FileText
-                        size={14}
-                        className="shrink-0 text-zinc-400 group-hover:text-[#0a6de6]"
-                      />
-                      <span className="truncate font-medium text-zinc-800 group-hover:text-zinc-950">
-                        {p.title}
-                      </span>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-black/[0.045] px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-                      {latestRun?.status || "uploaded"}
-                    </span>
-                  </Link>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Quiet Minimal Footer */}
-        <footer className="mx-auto flex max-w-3xl items-center justify-between border-t border-black/[0.05] pt-4 text-[11px] text-zinc-400">
-          <span>Last Revision · Paper-Sync AI</span>
-          <span>
-            {health?.supabase?.schema_ready ? "Supabase Ready" : "Checking DB"} ·{" "}
-            {health?.config_loaded.gemini_configured ? "Gemini Ready" : "AI Off"}
-          </span>
-        </footer>
-      </main>
+        </div>
+      </div>
     </div>
   );
 }
