@@ -15,7 +15,7 @@ from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
 from app.services.answer_generator import (
     generate_answers_batch,
-    stream_single_answer_sync,
+    generate_answers_with_progress,
 )
 from app.services.extractor import extract_questions_with_gemini
 from app.services.paper_chat import run_paper_chat
@@ -685,7 +685,7 @@ async def stream_paper_pipeline(
     request: Request,
     payload: Optional[StreamPipelineRequest] = None,
 ):
-    """Stream Extract -> Token-by-token Answer Generation -> Micro PDF Export via SSE."""
+    """Stream Extract -> Parallel Answer Generation -> Micro PDF Export progress via SSE."""
     trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
     supabase = get_supabase_client()
 
@@ -720,13 +720,16 @@ async def stream_paper_pipeline(
         extract_ms = 0
         generate_ms = 0
         render_ms = 0
+        active_step_id = "extract"
         try:
-            # Stage 1: Extract
+            # Stage 1: Extract text & questions
             update_pipeline_run(job_id, status="extracting", trace_id=trace_id)
             yield _sse_event({
-                "type": "status",
-                "stage": "extracting",
-                "message": "Reading question paper & preserving exact numbering...",
+                "type": "step",
+                "id": "extract",
+                "state": "active",
+                "label": "Extracting text & question numbering",
+                "detail": "Scanning pages and preserving exact question numbers...",
             })
             t0 = time.perf_counter()
             file_bytes = await asyncio.to_thread(
@@ -771,89 +774,92 @@ async def stream_paper_pipeline(
                 questions_extracted=len(inserted),
                 extract_ms=extract_ms,
             )
+
+            if not inserted:
+                raise RuntimeError("No readable questions found in the uploaded file.")
+
+            yield _sse_event({
+                "type": "step",
+                "id": "extract",
+                "state": "done",
+                "label": "Extracted questions cleanly",
+                "detail": f"{len(inserted)} question(s) from {len(pages)} page(s)",
+            })
             yield _sse_event({
                 "type": "questions",
                 "page_count": len(pages),
                 "questions": inserted,
             })
 
-            if not inserted:
-                raise RuntimeError("No readable questions found in the uploaded file.")
-
-            # Stage 2: Stream answers one-by-one in exact sequence
+            # Stage 2: Parallel answer generation with live progress
+            active_step_id = "answers"
             update_pipeline_run(job_id, status="generating", trace_id=trace_id)
+            total_q = len(inserted)
+            yield _sse_event({
+                "type": "step",
+                "id": "answers",
+                "state": "active",
+                "label": "Generating concise exam answers",
+                "detail": f"Solving {total_q} question(s) in parallel for 2×2 micro sheets...",
+                "completed": 0,
+                "total": total_q,
+            })
+
             t1 = time.perf_counter()
-            loop = asyncio.get_running_loop()
+            q_map = {q["id"]: q for q in inserted}
+            completed_count = 0
 
-            for idx, q in enumerate(inserted):
+            async for q_id, orig_num, answer_md in generate_answers_with_progress(
+                questions=inserted,
+                subject=paper.get("subject") or "General",
+                exam_mode=paper.get("exam_mode") or "university",
+                paper_id=paper_id,
+                job_id=job_id,
+                trace_id=trace_id,
+                user_instruction=user_instruction,
+                max_concurrency=5,
+            ):
+                await asyncio.to_thread(
+                    lambda qid=q_id, md=answer_md: supabase.table("questions")
+                    .update({"answer_md": md})
+                    .eq("id", qid)
+                    .execute()
+                )
+                if q_id in q_map:
+                    q_map[q_id]["answer_md"] = answer_md
+                completed_count += 1
                 yield _sse_event({
-                    "type": "answer_start",
-                    "question_id": q["id"],
-                    "original_number": q["original_number"],
-                    "index": idx,
-                    "total": len(inserted),
-                })
-
-                queue: asyncio.Queue[tuple[str, str | Exception | None]] = asyncio.Queue()
-
-                def _produce(question_obj: dict):
-                    try:
-                        for ev_kind, ev_val in stream_single_answer_sync(
-                            question=question_obj,
-                            subject=paper.get("subject") or "General",
-                            exam_mode=paper.get("exam_mode") or "university",
-                            paper_id=paper_id,
-                            job_id=job_id,
-                            trace_id=trace_id,
-                            user_instruction=user_instruction,
-                        ):
-                            loop.call_soon_threadsafe(queue.put_nowait, (ev_kind, ev_val))
-                        loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
-                    except Exception as err:
-                        loop.call_soon_threadsafe(queue.put_nowait, ("error", err))
-
-                producer_task = asyncio.create_task(asyncio.to_thread(_produce, q))
-                chunks: list[str] = []
-                while True:
-                    kind, val = await queue.get()
-                    if kind == "reset":
-                        chunks.clear()
-                        yield _sse_event({
-                            "type": "answer_reset",
-                            "question_id": q["id"],
-                        })
-                    elif kind == "chunk" and isinstance(val, str):
-                        chunks.append(val)
-                        yield _sse_event({
-                            "type": "answer_delta",
-                            "question_id": q["id"],
-                            "delta": val,
-                        })
-                    elif kind == "error":
-                        await producer_task
-                        raise val if isinstance(val, Exception) else RuntimeError(str(val))
-                    elif kind == "end":
-                        break
-                await producer_task
-
-                full_md = "".join(chunks).strip()
-                supabase.table("questions").update({"answer_md": full_md}).eq("id", q["id"]).execute()
-                q["answer_md"] = full_md
-                yield _sse_event({
-                    "type": "answer_done",
-                    "question_id": q["id"],
-                    "answer_md": full_md,
+                    "type": "step",
+                    "id": "answers",
+                    "state": "active",
+                    "label": "Generating concise exam answers",
+                    "detail": f"Solved {orig_num} ({completed_count}/{total_q})",
+                    "completed": completed_count,
+                    "total": total_q,
                 })
 
             generate_ms = round((time.perf_counter() - t1) * 1000)
             update_pipeline_run(job_id, status="generated", generate_ms=generate_ms)
+            yield _sse_event({
+                "type": "step",
+                "id": "answers",
+                "state": "done",
+                "label": "Generated all exam answers",
+                "detail": f"{completed_count}/{total_q} answers ready in {generate_ms / 1000:.1f}s",
+                "completed": completed_count,
+                "total": total_q,
+            })
 
             # Stage 3: Micro PDF Rendering
+            active_step_id = "pdf"
             update_pipeline_run(job_id, status="rendering", trace_id=trace_id)
+            layout_label = "A6 Pocket Booklet" if layout_mode == "a6_booklet" else "2×2 A4 micro PDF"
             yield _sse_event({
-                "type": "status",
-                "stage": "rendering",
-                "message": "Packing answers into 2×2 A4 micro-pages PDF...",
+                "type": "step",
+                "id": "pdf",
+                "state": "active",
+                "label": f"Packing {layout_label}",
+                "detail": "Rendering vector mini-pages with subtle cut guides...",
             })
             t2 = time.perf_counter()
             pdf_bytes, sheet_count, mini_page_count = await generate_revision_pdf(
@@ -863,18 +869,25 @@ async def stream_paper_pipeline(
                 density=density,
             )
             export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
-            supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
-                path=export_path,
-                file=pdf_bytes,
-                file_options={"content-type": "application/pdf", "upsert": "true"},
+            await asyncio.to_thread(
+                lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+                    path=export_path,
+                    file=pdf_bytes,
+                    file_options={"content-type": "application/pdf", "upsert": "true"},
+                )
             )
-            supabase.table("papers").update(
-                {
-                    "output_pdf_path": export_path,
-                    "layout_mode": layout_mode,
-                    "density": density,
-                }
-            ).eq("id", paper_id).execute()
+            await asyncio.to_thread(
+                lambda: supabase.table("papers")
+                .update(
+                    {
+                        "output_pdf_path": export_path,
+                        "layout_mode": layout_mode,
+                        "density": density,
+                    }
+                )
+                .eq("id", paper_id)
+                .execute()
+            )
 
             render_ms = round((time.perf_counter() - t2) * 1000)
             total_ms = round((time.perf_counter() - total_start) * 1000)
@@ -888,15 +901,27 @@ async def stream_paper_pipeline(
             )
 
             yield _sse_event({
+                "type": "step",
+                "id": "pdf",
+                "state": "done",
+                "label": "Micro revision PDF ready",
+                "detail": f"{sheet_count} A4 sheet(s) · {mini_page_count} mini-pages",
+            })
+            yield _sse_event({
                 "type": "pdf_ready",
                 "layout_mode": layout_mode,
                 "density": density,
                 "sheet_count": sheet_count,
                 "mini_page_count": mini_page_count,
                 "render_ms": render_ms,
+                "questions_count": len(inserted),
                 "download_url": f"/api/papers/{paper_id}/download-pdf?layout_mode={layout_mode}",
             })
-            yield _sse_event({"type": "done", "trace_id": trace_id})
+            yield _sse_event({
+                "type": "done",
+                "trace_id": trace_id,
+                "duration_ms": total_ms,
+            })
 
         except Exception as exc:
             update_pipeline_run(
@@ -909,6 +934,13 @@ async def stream_paper_pipeline(
                 error_message=str(exc)[:500],
             )
             logger.error("stream_pipeline_failed", paper_id=paper_id, error=str(exc))
+            yield _sse_event({
+                "type": "step",
+                "id": active_step_id,
+                "state": "error",
+                "label": "Step interrupted",
+                "detail": str(exc)[:200],
+            })
             yield _sse_event({"type": "error", "message": str(exc)})
 
     return StreamingResponse(
@@ -966,11 +998,15 @@ async def chat_stream_with_paper(
     density = payload.density or paper.get("density") or "compact"
 
     async def event_generator():
+        total_start = time.perf_counter()
+        active_step_id = "chat"
         try:
             yield _sse_event({
-                "type": "status",
-                "stage": "chatting",
-                "message": "Thinking & updating your revision notes...",
+                "type": "step",
+                "id": "chat",
+                "state": "active",
+                "label": "Reviewing instructions & revision notes",
+                "detail": "Analyzing your prompt against the question paper...",
             })
             chat_result = await asyncio.to_thread(
                 run_paper_chat,
@@ -1001,6 +1037,13 @@ async def chat_stream_with_paper(
             refreshed = refreshed_res.data or []
 
             yield _sse_event({
+                "type": "step",
+                "id": "chat",
+                "state": "done",
+                "label": "Updated revision notes" if updated_ids else "Prepared response",
+                "detail": f"Updated {len(updated_ids)} answer(s)" if updated_ids else "No PDF changes required",
+            })
+            yield _sse_event({
                 "type": "chat_reply",
                 "reply": chat_result.reply,
                 "updated_question_ids": updated_ids,
@@ -1008,11 +1051,16 @@ async def chat_stream_with_paper(
             })
 
             if updated_ids:
+                active_step_id = "pdf"
+                layout_label = "A6 Pocket Booklet" if layout_mode == "a6_booklet" else "2×2 A4 micro PDF"
                 yield _sse_event({
-                    "type": "status",
-                    "stage": "rendering",
-                    "message": "Updating 2×2 A4 micro-pages PDF...",
+                    "type": "step",
+                    "id": "pdf",
+                    "state": "active",
+                    "label": f"Rebuilding {layout_label}",
+                    "detail": "Rendering updated mini-pages into print-ready sheets...",
                 })
+                t_render = time.perf_counter()
                 pdf_bytes, sheet_count, mini_page_count = await generate_revision_pdf(
                     paper_title=paper.get("title") or "Last Revision",
                     questions=refreshed,
@@ -1020,31 +1068,55 @@ async def chat_stream_with_paper(
                     density=density,
                 )
                 export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
-                supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
-                    path=export_path,
-                    file=pdf_bytes,
-                    file_options={"content-type": "application/pdf", "upsert": "true"},
+                await asyncio.to_thread(
+                    lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
+                        path=export_path,
+                        file=pdf_bytes,
+                        file_options={"content-type": "application/pdf", "upsert": "true"},
+                    )
                 )
-                supabase.table("papers").update(
-                    {
-                        "output_pdf_path": export_path,
-                        "layout_mode": layout_mode,
-                        "density": density,
-                    }
-                ).eq("id", paper_id).execute()
-
+                await asyncio.to_thread(
+                    lambda: supabase.table("papers")
+                    .update(
+                        {
+                            "output_pdf_path": export_path,
+                            "layout_mode": layout_mode,
+                            "density": density,
+                        }
+                    )
+                    .eq("id", paper_id)
+                    .execute()
+                )
+                render_ms = round((time.perf_counter() - t_render) * 1000)
+                yield _sse_event({
+                    "type": "step",
+                    "id": "pdf",
+                    "state": "done",
+                    "label": "Updated Micro PDF ready",
+                    "detail": f"{sheet_count} A4 sheet(s) · {mini_page_count} mini-pages",
+                })
                 yield _sse_event({
                     "type": "pdf_ready",
                     "layout_mode": layout_mode,
                     "density": density,
                     "sheet_count": sheet_count,
                     "mini_page_count": mini_page_count,
+                    "render_ms": render_ms,
+                    "questions_count": len(refreshed),
                     "download_url": f"/api/papers/{paper_id}/download-pdf?layout_mode={layout_mode}",
                 })
 
-            yield _sse_event({"type": "done", "trace_id": trace_id})
+            total_ms = round((time.perf_counter() - total_start) * 1000)
+            yield _sse_event({"type": "done", "trace_id": trace_id, "duration_ms": total_ms})
         except Exception as exc:
             logger.error("chat_stream_failed", paper_id=paper_id, error=str(exc))
+            yield _sse_event({
+                "type": "step",
+                "id": active_step_id,
+                "state": "error",
+                "label": "Update interrupted",
+                "detail": str(exc)[:200],
+            })
             yield _sse_event({"type": "error", "message": str(exc)})
 
     return StreamingResponse(

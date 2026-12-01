@@ -29,8 +29,11 @@ import {
   type QuestionRecord,
   type StreamEvent,
 } from "@/lib/api";
-import { AnswerRenderer } from "@/components/AnswerRenderer";
 import { LastRevisionStage } from "@/components/LastRevisionStage";
+import {
+  ProcessTimeline,
+  type ProcessStep,
+} from "@/components/ProcessTimeline";
 import { SheetPreview } from "@/components/SheetPreview";
 
 interface PdfAttachment {
@@ -45,7 +48,10 @@ interface ThreadMessage {
   role: "user" | "assistant";
   text: string;
   fileName?: string;
-  statusText?: string;
+  steps?: ProcessStep[];
+  startedAt?: number;
+  durationMs?: number;
+  isFinished?: boolean;
   questions?: QuestionRecord[];
   pdf?: PdfAttachment;
   showPreview?: boolean;
@@ -165,42 +171,36 @@ export default function Home() {
     setMessages((prev) => prev.map((m) => (m.id === msgId ? updater(m) : m)));
   };
 
+  const upsertStep = (
+    steps: ProcessStep[] | undefined,
+    incoming: ProcessStep
+  ): ProcessStep[] => {
+    const list = steps ? [...steps] : [];
+    const idx = list.findIndex((s) => s.id === incoming.id);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...incoming };
+      return list;
+    }
+    return [...list, incoming];
+  };
+
   const handleStreamEvent = (msgId: string, ev: StreamEvent) => {
-    if (ev.type === "status") {
-      updateAssistantMsg(msgId, (m) => ({ ...m, statusText: ev.message }));
+    if (ev.type === "step") {
+      updateAssistantMsg(msgId, (m) => ({
+        ...m,
+        steps: upsertStep(m.steps, {
+          id: ev.id,
+          state: ev.state,
+          label: ev.label,
+          detail: ev.detail,
+          completed: ev.completed,
+          total: ev.total,
+        }),
+      }));
     } else if (ev.type === "questions") {
       updateAssistantMsg(msgId, (m) => ({
         ...m,
-        statusText: `Extracted ${ev.questions.length} questions — streaming answers...`,
         questions: ev.questions,
-      }));
-    } else if (ev.type === "answer_start") {
-      updateAssistantMsg(msgId, (m) => ({
-        ...m,
-        statusText: `Answering ${ev.original_number} (${ev.index + 1}/${ev.total})...`,
-      }));
-    } else if (ev.type === "answer_reset") {
-      updateAssistantMsg(msgId, (m) => ({
-        ...m,
-        questions: (m.questions || []).map((q) =>
-          q.id === ev.question_id ? { ...q, answer_md: "" } : q
-        ),
-      }));
-    } else if (ev.type === "answer_delta") {
-      updateAssistantMsg(msgId, (m) => ({
-        ...m,
-        questions: (m.questions || []).map((q) =>
-          q.id === ev.question_id
-            ? { ...q, answer_md: (q.answer_md || "") + ev.delta }
-            : q
-        ),
-      }));
-    } else if (ev.type === "answer_done") {
-      updateAssistantMsg(msgId, (m) => ({
-        ...m,
-        questions: (m.questions || []).map((q) =>
-          q.id === ev.question_id ? { ...q, answer_md: ev.answer_md } : q
-        ),
       }));
     } else if (ev.type === "chat_reply") {
       updateAssistantMsg(msgId, (m) => ({
@@ -209,22 +209,44 @@ export default function Home() {
         questions: ev.updated_question_ids.length > 0 ? ev.questions : m.questions,
       }));
     } else if (ev.type === "pdf_ready") {
+      updateAssistantMsg(msgId, (m) => {
+        const qCount = ev.questions_count ?? m.questions?.length ?? 0;
+        const summaryText =
+          m.text ||
+          `Ready — ${qCount > 0 ? `${qCount} question(s)` : "All answers"} packed into ${ev.sheet_count} A4 sheet(s) (${ev.mini_page_count} mini-pages). Answers are inside your Micro PDF below.`;
+        return {
+          ...m,
+          text: summaryText,
+          pdf: {
+            layout_mode: ev.layout_mode,
+            sheet_count: ev.sheet_count,
+            mini_page_count: ev.mini_page_count,
+            download_url: ev.download_url,
+          },
+        };
+      });
+    } else if (ev.type === "done") {
       updateAssistantMsg(msgId, (m) => ({
         ...m,
-        statusText: undefined,
-        pdf: {
-          layout_mode: ev.layout_mode,
-          sheet_count: ev.sheet_count,
-          mini_page_count: ev.mini_page_count,
-          download_url: ev.download_url,
-        },
+        isFinished: true,
+        durationMs:
+          typeof ev.duration_ms === "number"
+            ? ev.duration_ms
+            : m.startedAt
+              ? Date.now() - m.startedAt
+              : m.durationMs,
+        steps: (m.steps || []).map((s) =>
+          s.state === "active" ? { ...s, state: "done" } : s
+        ),
       }));
-    } else if (ev.type === "done") {
-      updateAssistantMsg(msgId, (m) => ({ ...m, statusText: undefined }));
     } else if (ev.type === "error") {
       updateAssistantMsg(msgId, (m) => ({
         ...m,
-        statusText: undefined,
+        isFinished: true,
+        durationMs: m.startedAt ? Date.now() - m.startedAt : m.durationMs,
+        steps: (m.steps || []).map((s) =>
+          s.state === "active" ? { ...s, state: "error" } : s
+        ),
         error: ev.message,
       }));
     }
@@ -243,6 +265,7 @@ export default function Home() {
       const userText =
         prompt || "Extract all questions, generate answers & build 2×2 micro PDF";
 
+      const startedAt = Date.now();
       setMessages((prev) => [
         ...prev,
         {
@@ -255,7 +278,33 @@ export default function Home() {
           id: assistantMsgId,
           role: "assistant",
           text: "",
-          statusText: "Uploading question paper...",
+          startedAt,
+          steps: [
+            {
+              id: "upload",
+              label: "Uploading question paper",
+              detail: selectedFile.name,
+              state: "active",
+            },
+            {
+              id: "extract",
+              label: "Extracting text & question numbering",
+              state: "pending",
+            },
+            {
+              id: "answers",
+              label: "Generating concise exam answers",
+              state: "pending",
+            },
+            {
+              id: "pdf",
+              label:
+                layoutMode === "a6_booklet"
+                  ? "Packing A6 Pocket Booklet"
+                  : "Packing 2×2 A4 micro PDF",
+              state: "pending",
+            },
+          ],
           questions: [],
         },
       ]);
@@ -277,6 +326,15 @@ export default function Home() {
 
         const uploaded = await uploadPaper(formData);
         setActivePaper(uploaded.paper);
+        updateAssistantMsg(assistantMsgId, (m) => ({
+          ...m,
+          steps: upsertStep(m.steps, {
+            id: "upload",
+            label: "Uploaded question paper",
+            detail: selectedFile.name,
+            state: "done",
+          }),
+        }));
         refreshPapers();
 
         await streamPaperPipeline(
@@ -292,7 +350,11 @@ export default function Home() {
       } catch (err) {
         updateAssistantMsg(assistantMsgId, (m) => ({
           ...m,
-          statusText: undefined,
+          isFinished: true,
+          durationMs: m.startedAt ? Date.now() - m.startedAt : undefined,
+          steps: (m.steps || []).map((s) =>
+            s.state === "active" ? { ...s, state: "error" } : s
+          ),
           error: err instanceof Error ? err.message : "Pipeline failed",
         }));
       } finally {
@@ -323,6 +385,7 @@ export default function Home() {
       .slice(-8)
       .map((m) => ({ role: m.role, content: m.text }));
 
+    const chatStartedAt = Date.now();
     setMessages((prev) => [
       ...prev,
       { id: userMsgId, role: "user", text: prompt },
@@ -330,7 +393,15 @@ export default function Home() {
         id: assistantMsgId,
         role: "assistant",
         text: "",
-        statusText: "Thinking...",
+        startedAt: chatStartedAt,
+        steps: [
+          {
+            id: "chat",
+            label: "Reviewing instructions & revision notes",
+            detail: "Applying changes in background...",
+            state: "active",
+          },
+        ],
       },
     ]);
     if (!promptOverride) setInput("");
@@ -351,7 +422,11 @@ export default function Home() {
     } catch (err) {
       updateAssistantMsg(assistantMsgId, (m) => ({
         ...m,
-        statusText: undefined,
+        isFinished: true,
+        durationMs: m.startedAt ? Date.now() - m.startedAt : undefined,
+        steps: (m.steps || []).map((s) =>
+          s.state === "active" ? { ...s, state: "error" } : s
+        ),
         error: err instanceof Error ? err.message : "Chat failed",
       }));
     } finally {
@@ -365,18 +440,33 @@ export default function Home() {
   ) => {
     if (!activePaper || busy) return;
     setBusy(true);
+    const switchStartedAt = Date.now();
+    const targetLabel =
+      mode === "a6_booklet" ? "A6 Pocket Booklet" : "2×2 A4 micro PDF";
     updateAssistantMsg(msgId, (m) => ({
       ...m,
-      statusText:
-        mode === "a6_booklet"
-          ? "Generating A6 Pocket Booklet PDF..."
-          : "Generating 2×2 A4 Micro PDF...",
+      isFinished: false,
+      startedAt: switchStartedAt,
+      durationMs: undefined,
+      steps: upsertStep(m.steps, {
+        id: "switch_pdf",
+        label: `Re-packing ${targetLabel}`,
+        detail: "Rendering updated vector sheets...",
+        state: "active",
+      }),
     }));
     try {
       const res = await exportPaperPdf(activePaper.id, mode, density);
       updateAssistantMsg(msgId, (m) => ({
         ...m,
-        statusText: undefined,
+        isFinished: true,
+        durationMs: Date.now() - switchStartedAt,
+        steps: upsertStep(m.steps, {
+          id: "switch_pdf",
+          label: `Switched to ${targetLabel}`,
+          detail: `${res.sheet_count} A4 sheet(s) · ${res.mini_page_count} mini-pages`,
+          state: "done",
+        }),
         pdf: {
           layout_mode: res.layout_mode,
           sheet_count: res.sheet_count,
@@ -388,7 +478,14 @@ export default function Home() {
     } catch (err) {
       updateAssistantMsg(msgId, (m) => ({
         ...m,
-        statusText: undefined,
+        isFinished: true,
+        durationMs: Date.now() - switchStartedAt,
+        steps: upsertStep(m.steps, {
+          id: "switch_pdf",
+          label: "Layout switch failed",
+          detail: err instanceof Error ? err.message : "PDF export failed",
+          state: "error",
+        }),
         error: err instanceof Error ? err.message : "PDF export failed",
       }));
     } finally {
@@ -555,12 +652,14 @@ export default function Home() {
                       </p>
                     </div>
                   ) : (
-                    <div className="studio-window w-full space-y-4 rounded-2xl p-5">
-                      {m.statusText && (
-                        <div className="inline-flex items-center gap-2 rounded-full bg-[#0a6de6]/10 px-3 py-1 text-[11px] font-medium text-[#0a6de6]">
-                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#0a6de6]" />
-                          {m.statusText}
-                        </div>
+                    <div className="studio-window w-full space-y-3.5 rounded-2xl p-5">
+                      {m.steps && m.steps.length > 0 && (
+                        <ProcessTimeline
+                          steps={m.steps}
+                          startedAt={m.startedAt}
+                          durationMs={m.durationMs}
+                          isFinished={m.isFinished}
+                        />
                       )}
 
                       {m.text && (
@@ -572,41 +671,6 @@ export default function Home() {
                       {m.error && (
                         <div className="rounded-xl bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700">
                           {m.error}
-                        </div>
-                      )}
-
-                      {m.questions && m.questions.length > 0 && (
-                        <div className="space-y-3">
-                          {m.questions.map((q) => (
-                            <div
-                              key={q.id}
-                              className="studio-well rounded-xl p-3.5"
-                            >
-                              <div className="mb-1.5 flex items-center gap-2">
-                                <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-white">
-                                  {q.original_number}
-                                </span>
-                                {q.marks != null && (
-                                  <span className="text-[11px] font-medium text-zinc-500">
-                                    [{q.marks}M]
-                                  </span>
-                                )}
-                                <span className="truncate text-[11px] text-zinc-500">
-                                  {q.question_text}
-                                </span>
-                              </div>
-                              {q.answer_md ? (
-                                <AnswerRenderer
-                                  markdown={q.answer_md}
-                                  theme="paper"
-                                />
-                              ) : (
-                                <div className="text-[11px] italic text-zinc-400">
-                                  Waiting in queue...
-                                </div>
-                              )}
-                            </div>
-                          ))}
                         </div>
                       )}
 
@@ -670,9 +734,9 @@ export default function Home() {
                             </div>
                           </div>
 
-                          {m.showPreview && m.questions && (
+                          {m.showPreview && (m.questions || activePaper?.id) && (
                             <SheetPreview
-                              questions={m.questions}
+                              questions={m.questions || []}
                               layoutMode={m.pdf.layout_mode}
                               paperId={activePaper?.id}
                               sheetCount={m.pdf.sheet_count}

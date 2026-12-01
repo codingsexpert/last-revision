@@ -58,15 +58,16 @@ def _generate_single_sync(
     trace_id: str,
     stage: str = "answer",
     action: Literal["generate", "regenerate", "shorten", "simplify"] = "generate",
+    user_instruction: str = "",
     max_retries: int = 3,
 ) -> str:
-    """Synchronous Gemini call with retry/backoff and telemetry logging."""
+    """Synchronous Gemini call with fast timeout, model fallback, and telemetry logging."""
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=25_000),
+        http_options=types.HttpOptions(timeout=18_000),
     )
     primary_model = settings.GEMINI_ANSWER_MODEL
     candidate_models = get_candidate_models(primary_model)
@@ -74,13 +75,18 @@ def _generate_single_sync(
 
     marks_guide = build_marks_instruction(question.get("marks"), exam_mode, subject)
     extra_instruction = ""
+    if user_instruction.strip():
+        extra_instruction += (
+            f"\nAdditional User Instruction (follow strictly, including language such as Hinglish if requested):\n"
+            f"{user_instruction.strip()}\n"
+        )
     if action == "shorten":
-        extra_instruction = (
+        extra_instruction += (
             f"\nRewrite and condense the existing answer below by ~40% while keeping all scoring keywords:\n"
             f"{question.get('answer_md') or ''}"
         )
     elif action == "simplify":
-        extra_instruction = (
+        extra_instruction += (
             f"\nRewrite the existing answer in simpler, easy-to-memorize language with clear bullets:\n"
             f"{question.get('answer_md') or ''}"
         )
@@ -148,7 +154,7 @@ def _generate_single_sync(
             )
 
             if attempt < attempts - 1:
-                time.sleep(min(2 ** attempt, 4))
+                time.sleep(min(0.6 * (attempt + 1), 2.0))
 
     raise RuntimeError(f"Answer generation failed for {question.get('id')}: {last_error}")
 
@@ -264,9 +270,10 @@ async def generate_answers_batch(
     paper_id: str,
     job_id: Optional[str],
     trace_id: str,
-    max_concurrency: int = 3,
+    user_instruction: str = "",
+    max_concurrency: int = 5,
 ) -> list[tuple[str, str]]:
-    """Generate answers for selected questions with bounded concurrency for free-tier RPM safety."""
+    """Generate answers for selected questions in parallel for fast response."""
     semaphore = asyncio.Semaphore(max_concurrency)
 
     async def _worker(q: dict) -> tuple[str, str]:
@@ -281,10 +288,46 @@ async def generate_answers_batch(
                 trace_id=trace_id,
                 stage="answer",
                 action="generate",
+                user_instruction=user_instruction,
             )
             return q["id"], answer_md
 
     return await asyncio.gather(*[_worker(q) for q in questions])
+
+
+async def generate_answers_with_progress(
+    *,
+    questions: list[dict],
+    subject: str,
+    exam_mode: str,
+    paper_id: str,
+    job_id: Optional[str],
+    trace_id: str,
+    user_instruction: str = "",
+    max_concurrency: int = 5,
+):
+    """Async generator yielding (question_id, original_number, answer_md) as parallel tasks finish."""
+    semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def _worker(q: dict) -> tuple[str, str, str]:
+        async with semaphore:
+            answer_md = await asyncio.to_thread(
+                _generate_single_sync,
+                question=q,
+                subject=subject,
+                exam_mode=exam_mode,
+                paper_id=paper_id,
+                job_id=job_id,
+                trace_id=trace_id,
+                stage="answer",
+                action="generate",
+                user_instruction=user_instruction,
+            )
+            return q["id"], str(q.get("original_number") or ""), answer_md
+
+    tasks = [asyncio.create_task(_worker(q)) for q in questions]
+    for fut in asyncio.as_completed(tasks):
+        yield await fut
 
 
 async def regenerate_question_answer(

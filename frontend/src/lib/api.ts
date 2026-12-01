@@ -279,7 +279,18 @@ export async function sendPaperChat(
   return data;
 }
 
+export type StreamStepEvent = {
+  type: "step";
+  id: string;
+  state: "active" | "done" | "error";
+  label: string;
+  detail?: string;
+  completed?: number;
+  total?: number;
+};
+
 export type StreamEvent =
+  | StreamStepEvent
   | { type: "status"; stage?: string; message: string }
   | { type: "questions"; page_count: number; questions: QuestionRecord[] }
   | {
@@ -305,9 +316,10 @@ export type StreamEvent =
       sheet_count: number;
       mini_page_count: number;
       render_ms?: number;
+      questions_count?: number;
       download_url: string;
     }
-  | { type: "done"; trace_id?: string }
+  | { type: "done"; trace_id?: string; duration_ms?: number }
   | { type: "error"; message: string };
 
 async function consumeSseStream(

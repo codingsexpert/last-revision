@@ -23,6 +23,7 @@ EDITING & ANSWER FORMAT RULES:
 - You are given the paper's questions (each with `id`, `original_number`, `marks`, `question_text`, and current `answer_md`) plus recent chat history.
 - If the user asks to modify, shorten, expand, simplify, translate to Hinglish, add examples/diagrams, or rewrite one or more answers (or "all" answers), include those updated answers in `updates` with exact matching `question_id` and complete `answer_md`.
 - Keep every updated `answer_md` crisp and formatted for 2x2 A4 / A6 revision sheets: start with a **bold topic title**, use bullet points with **bold lead-in keywords**, and keep fenced code blocks / LaTeX math clean.
+- Keep `reply` concise (1-3 short sentences summarizing what you updated or answering a brief doubt), because full answers are packed directly into the downloadable Micro PDF rather than printed in chat.
 - If the user is only asking a doubt or question (no edit requested), return `updates: []` and answer clearly in `reply`."""
 
 
@@ -55,7 +56,7 @@ def run_paper_chat(
 
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=25_000),
+        http_options=types.HttpOptions(timeout=20_000),
     )
     primary_model = settings.GEMINI_ANSWER_MODEL
     candidate_models = get_candidate_models(primary_model)
@@ -142,6 +143,6 @@ def run_paper_chat(
             )
 
             if attempt < attempts - 1:
-                time.sleep(min(2 ** attempt, 4))
+                time.sleep(min(0.6 * (attempt + 1), 2.0))
 
     raise RuntimeError(f"Paper chat failed after {attempts} attempts: {last_error}")
