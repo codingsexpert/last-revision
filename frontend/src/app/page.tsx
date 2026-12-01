@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   fetchBackendHealth,
   listPapers,
@@ -320,11 +321,18 @@ export default function Home() {
             )}
 
             {uploadResult && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-                <strong>Uploaded!</strong> Paper ID:{" "}
-                <span className="font-mono">{uploadResult.paper.id}</span> · Job
-                Status: <strong>{uploadResult.status}</strong> · Trace ID:{" "}
-                <span className="font-mono">{uploadResult.trace_id}</span>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                <div>
+                  <strong>Uploaded!</strong> Paper ID:{" "}
+                  <span className="font-mono">{uploadResult.paper.id}</span> ·
+                  Status: <strong>{uploadResult.status}</strong>
+                </div>
+                <Link
+                  href={`/papers/${uploadResult.paper.id}`}
+                  className="rounded-md bg-emerald-700 px-3 py-1.5 font-medium text-white hover:bg-emerald-800"
+                >
+                  Open &amp; Extract Questions →
+                </Link>
               </div>
             )}
 
@@ -360,9 +368,10 @@ export default function Home() {
               {papers.map((p) => {
                 const latestRun = p.pipeline_runs?.[0];
                 return (
-                  <div
+                  <Link
                     key={p.id}
-                    className="flex items-center justify-between py-3 text-xs"
+                    href={`/papers/${p.id}`}
+                    className="flex items-center justify-between rounded-lg px-2 py-3 text-xs transition hover:bg-slate-50"
                   >
                     <div>
                       <div className="font-medium text-slate-900">
@@ -375,10 +384,13 @@ export default function Home() {
                           : "A6 Pocket Booklet"}
                       </div>
                     </div>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
-                      {latestRun?.status || "uploaded"}
-                    </span>
-                  </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                        {latestRun?.status || "uploaded"}
+                      </span>
+                      <span className="text-slate-400">→</span>
+                    </div>
+                  </Link>
                 );
               })}
             </div>

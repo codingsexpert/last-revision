@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
 from app.api.papers import router as papers_router
+from app.api.questions import router as questions_router
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import TraceIDMiddleware
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(papers_router)
+    app.include_router(questions_router)
 
     logger.info(
         "app_initialized",

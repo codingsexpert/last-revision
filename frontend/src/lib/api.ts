@@ -65,6 +65,35 @@ export async function uploadPaper(formData: FormData): Promise<UploadPaperRespon
   return data;
 }
 
+export interface QuestionRecord {
+  id: string;
+  paper_id: string;
+  order_index: number;
+  section: string | null;
+  original_number: string;
+  marks: number | null;
+  is_or_choice: boolean;
+  question_text: string;
+  answer_md: string | null;
+  is_selected: boolean;
+}
+
+export interface PaperDetailResponse {
+  paper: PaperRecord;
+  questions: QuestionRecord[];
+}
+
+export interface ExtractResponse {
+  paper_id: string;
+  job_id: string;
+  status: string;
+  page_count: number;
+  questions_extracted: number;
+  extract_ms: number;
+  questions: QuestionRecord[];
+  trace_id: string;
+}
+
 export async function listPapers(): Promise<PaperRecord[]> {
   const res = await fetch(`${API_BASE_URL}/api/papers`, {
     cache: "no-store",
@@ -74,4 +103,68 @@ export async function listPapers(): Promise<PaperRecord[]> {
   }
   const data = await res.json();
   return data.papers || [];
+}
+
+export async function getPaperDetails(
+  paperId: string
+): Promise<PaperDetailResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/papers/${paperId}`, {
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Failed to load paper (${res.status})`);
+  }
+  return data;
+}
+
+export async function extractPaperQuestions(
+  paperId: string
+): Promise<ExtractResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/papers/${paperId}/extract`, {
+    method: "POST",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Extraction failed (${res.status})`);
+  }
+  return data;
+}
+
+export async function updateQuestion(
+  questionId: string,
+  payload: Partial<
+    Pick<
+      QuestionRecord,
+      "is_selected" | "question_text" | "marks" | "original_number" | "section" | "is_or_choice"
+    >
+  >
+): Promise<QuestionRecord> {
+  const res = await fetch(`${API_BASE_URL}/api/questions/${questionId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Failed to update question (${res.status})`);
+  }
+  return data.question;
+}
+
+export async function bulkSelectQuestions(
+  paperId: string,
+  isSelected: boolean
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/papers/${paperId}/questions/select-all`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_selected: isSelected }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Bulk select failed (${res.status})`);
+  }
 }
