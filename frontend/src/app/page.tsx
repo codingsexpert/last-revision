@@ -674,6 +674,10 @@ export default function Home() {
                             <SheetPreview
                               questions={m.questions}
                               layoutMode={m.pdf.layout_mode}
+                              paperId={activePaper?.id}
+                              sheetCount={m.pdf.sheet_count}
+                              miniPageCount={m.pdf.mini_page_count}
+                              cacheKey={m.id}
                             />
                           )}
                         </div>

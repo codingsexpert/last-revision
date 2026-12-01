@@ -1,14 +1,69 @@
 "use client";
 
-import type { QuestionRecord } from "@/lib/api";
+import { getSheetPreviewUrl, type QuestionRecord } from "@/lib/api";
 import { AnswerRenderer } from "./AnswerRenderer";
 
 interface SheetPreviewProps {
   questions: QuestionRecord[];
   layoutMode: "2x2_a4" | "a6_booklet";
+  paperId?: string;
+  sheetCount?: number;
+  miniPageCount?: number;
+  cacheKey?: string;
 }
 
-export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
+export function SheetPreview({
+  questions,
+  layoutMode,
+  paperId,
+  sheetCount,
+  miniPageCount,
+  cacheKey,
+}: SheetPreviewProps) {
+  // When an exported PDF exists, render exact 1:1 PNGs of the generated A4 sheets
+  if (paperId && sheetCount && sheetCount > 0) {
+    return (
+      <div className="space-y-4">
+        <div className="studio-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs text-zinc-600">
+          <span>
+            Exact PDF Preview (
+            <strong className="text-zinc-900">
+              {layoutMode === "2x2_a4" ? "2×2 A4 Sheet" : "A6 Pocket Booklet"}
+            </strong>
+            ): <strong className="text-zinc-900">{sheetCount}</strong> A4
+            sheet(s)
+            {miniPageCount ? (
+              <>
+                {" "}
+                · <strong className="text-zinc-900">{miniPageCount}</strong>{" "}
+                logical page(s)
+              </>
+            ) : null}
+          </span>
+          <span className="text-[11px] text-zinc-400">
+            1:1 match with downloaded PDF
+          </span>
+        </div>
+
+        <div className="space-y-5">
+          {Array.from({ length: sheetCount }, (_, i) => i + 1).map((num) => (
+            <div
+              key={`${num}-${cacheKey || ""}`}
+              className="mx-auto max-w-3xl overflow-hidden rounded-xl bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_20px_45px_-14px_rgba(50,50,93,0.18)]"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={getSheetPreviewUrl(paperId, num, layoutMode, cacheKey)}
+                alt={`A4 Sheet ${num}`}
+                className="block h-auto w-full"
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   const answered = questions.filter((q) => q.is_selected && q.answer_md);
 
   if (answered.length === 0) {
@@ -33,7 +88,7 @@ export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
     <div className="space-y-6">
       <div className="studio-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs text-zinc-600">
         <span>
-          Live Preview (
+          Draft Preview (
           <strong className="text-zinc-900">
             {layoutMode === "2x2_a4" ? "2×2 A4 Sheet" : "A6 Pocket Booklet"}
           </strong>
@@ -43,7 +98,7 @@ export function SheetPreview({ questions, layoutMode }: SheetPreviewProps) {
           mini-page(s)
         </span>
         <span className="text-[11px] text-zinc-400">
-          Exact pixel pagination &amp; booklet imposition applied on PDF export
+          Export PDF for exact continuous 4-up pagination
         </span>
       </div>
 

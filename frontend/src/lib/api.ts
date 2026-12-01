@@ -238,6 +238,17 @@ export function getPdfDownloadUrl(downloadPath: string): string {
   return `${API_BASE_URL}${downloadPath}`;
 }
 
+export function getSheetPreviewUrl(
+  paperId: string,
+  sheetNum: number,
+  layoutMode: "2x2_a4" | "a6_booklet",
+  cacheBust?: string
+): string {
+  const q = new URLSearchParams({ layout_mode: layoutMode });
+  if (cacheBust) q.set("v", cacheBust);
+  return `${API_BASE_URL}/api/papers/${paperId}/preview-sheet/${sheetNum}?${q.toString()}`;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;

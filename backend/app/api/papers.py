@@ -8,6 +8,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
+import pymupdf
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -534,6 +535,45 @@ async def download_paper_pdf(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/{paper_id}/preview-sheet/{sheet_num}")
+async def preview_pdf_sheet(
+    paper_id: str,
+    sheet_num: int,
+    layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = Query(default=None),
+):
+    """Render a crisp PNG preview of a specific A4 sheet from the exported PDF."""
+    if sheet_num < 1:
+        raise HTTPException(status_code=400, detail="sheet_num must be >= 1")
+    supabase = get_supabase_client()
+    try:
+        paper_res = supabase.table("papers").select("*").eq("id", paper_id).single().execute()
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    mode = layout_mode or paper.get("layout_mode") or "2x2_a4"
+    export_path = f"exports/{paper_id}/last-revision-{mode}.pdf"
+    try:
+        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(export_path)
+    except Exception:
+        fallback_path = paper.get("output_pdf_path")
+        if not fallback_path:
+            raise HTTPException(status_code=404, detail="Exported PDF not found.")
+        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(fallback_path)
+
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        if sheet_num > len(doc):
+            raise HTTPException(status_code=404, detail="Sheet index out of range.")
+        pix = doc[sheet_num - 1].get_pixmap(dpi=150, alpha=False)
+        png_bytes = pix.tobytes("png")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
     )
 
 
