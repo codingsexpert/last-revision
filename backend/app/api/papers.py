@@ -1,4 +1,5 @@
 import re
+import time
 import uuid
 from typing import Literal
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -6,6 +7,9 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.supabase import get_supabase_client
+from app.services.extractor import extract_questions_with_gemini
+from app.services.preprocessor import prepare_paper_images
+from app.services.telemetry import update_pipeline_run
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
 logger = get_logger("papers")
@@ -168,3 +172,112 @@ async def get_paper(paper_id: str):
     except Exception as exc:
         logger.error("get_paper_failed", paper_id=paper_id, error=str(exc))
         raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+
+@router.post("/{paper_id}/extract")
+async def extract_paper_questions(paper_id: str, request: Request):
+    """Download paper from Supabase Storage, render pages, and extract questions via Gemini Vision."""
+    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    supabase = get_supabase_client()
+
+    try:
+        paper_res = (
+            supabase.table("papers")
+            .select("*, pipeline_runs(id, status)")
+            .eq("id", paper_id)
+            .single()
+            .execute()
+        )
+        paper = paper_res.data
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
+
+    runs = paper.get("pipeline_runs") or []
+    job_id = runs[0]["id"] if runs else None
+    if not job_id:
+        run_res = (
+            supabase.table("pipeline_runs")
+            .insert({"paper_id": paper_id, "trace_id": trace_id, "status": "extracting"})
+            .execute()
+        )
+        job_id = run_res.data[0]["id"]
+    else:
+        update_pipeline_run(job_id, status="extracting", trace_id=trace_id)
+
+    start = time.perf_counter()
+    try:
+        file_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(
+            paper["source_file_path"]
+        )
+        pages = prepare_paper_images(file_bytes, paper["source_file_type"])
+        extracted = extract_questions_with_gemini(
+            pages=pages,
+            paper_id=paper_id,
+            job_id=job_id,
+            trace_id=trace_id,
+        )
+
+        # Replace existing extracted questions for idempotency
+        supabase.table("questions").delete().eq("paper_id", paper_id).execute()
+
+        rows_to_insert = [
+            {
+                "paper_id": paper_id,
+                "order_index": idx,
+                "section": q.section,
+                "original_number": q.original_number,
+                "marks": q.marks,
+                "is_or_choice": q.is_or_choice,
+                "question_text": q.question_text,
+                "is_selected": True,
+            }
+            for idx, q in enumerate(extracted)
+        ]
+
+        inserted_questions = []
+        if rows_to_insert:
+            q_res = supabase.table("questions").insert(rows_to_insert).execute()
+            inserted_questions = q_res.data
+
+        extract_ms = round((time.perf_counter() - start) * 1000)
+        update_pipeline_run(
+            job_id,
+            status="extracted",
+            page_count=len(pages),
+            questions_extracted=len(inserted_questions),
+            extract_ms=extract_ms,
+            failed_stage=None,
+            error_message=None,
+        )
+
+        logger.info(
+            "paper_extracted",
+            paper_id=paper_id,
+            job_id=job_id,
+            page_count=len(pages),
+            questions_extracted=len(inserted_questions),
+            extract_ms=extract_ms,
+        )
+
+        return {
+            "paper_id": paper_id,
+            "job_id": job_id,
+            "status": "extracted",
+            "page_count": len(pages),
+            "questions_extracted": len(inserted_questions),
+            "extract_ms": extract_ms,
+            "questions": inserted_questions,
+            "trace_id": trace_id,
+        }
+    except Exception as exc:
+        extract_ms = round((time.perf_counter() - start) * 1000)
+        update_pipeline_run(
+            job_id,
+            status="failed",
+            extract_ms=extract_ms,
+            failed_stage="extract",
+            error_message=str(exc)[:500],
+        )
+        logger.error("paper_extraction_failed", paper_id=paper_id, job_id=job_id, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Extraction failed: {exc}")
+
