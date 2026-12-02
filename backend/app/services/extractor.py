@@ -11,7 +11,7 @@ from app.services.telemetry import log_ai_call
 
 logger = get_logger("extractor")
 
-PROMPT_VERSION = "extract_v1"
+PROMPT_VERSION = "extract_v2"
 
 EXTRACTION_SYSTEM_PROMPT = """You are an expert exam question-paper parser.
 Your job is to extract EVERY readable question from the provided question paper in the EXACT order they appear.
@@ -21,7 +21,7 @@ CRITICAL RULES:
 2. Capture the section/part heading if present (e.g. "Section A", "Part II", "Group B"), otherwise null.
 3. Extract marks as an integer if printed next to the question or section (e.g. [5], (10 Marks), 2M -> 2), otherwise null.
 4. Set is_or_choice = true if the question is an "OR" / alternative option for the preceding question.
-5. Capture the complete question_text accurately, including any sub-prompts, code snippets, or numerical values.
+5. Capture the complete question_text accurately, including EVERY given numeric value, bit width, cache/memory parameter, sub-prompt, code snippet, and formula — never omit constraints needed to solve the question.
    - For Boolean algebra, preserve overlines/complements carefully using $\\overline{...}$ or (...)' — NEVER confuse a Boolean overline bar with division (`/`).
 6. Identify the exact subject / course name (and course code if visible in title or headers, e.g. "Computer Organization & Assembly Language (MCS-202)") in `detected_subject`.
 7. Do NOT generate answers here — only extract the questions faithfully."""
@@ -99,7 +99,8 @@ def extract_paper_with_gemini(
                     system_instruction=EXTRACTION_SYSTEM_PROMPT,
                     response_mime_type="application/json",
                     response_schema=ExtractedPaperSchema,
-                    temperature=0.1,
+                    temperature=0.0,
+                    thinking_config=types.ThinkingConfig(thinking_budget=1024),
                 ),
             )
             latency_ms = round((time.perf_counter() - start) * 1000)

@@ -11,7 +11,7 @@ from app.services.telemetry import log_ai_call
 
 logger = get_logger("paper_chat")
 
-PROMPT_VERSION = "chat_v1"
+PROMPT_VERSION = "chat_v2"
 
 CHAT_SYSTEM_PROMPT = """You are Last Revision's AI Study Assistant (ChatGPT-style) helping a student revise and customize their exam question paper and answers.
 
@@ -19,7 +19,8 @@ LANGUAGE RULE (CRITICAL):
 - Default to clear, natural **English**.
 - If the user writes in Hinglish OR explicitly asks for Hinglish (e.g., "hinglish me bna de", "in hinglish", "easy hindi-english"), respond in natural, easy-to-read **Hinglish** (Roman Hindi + English technical terms) AND write any updated `answer_md` in Hinglish too!
 
-EDITING & ANSWER FORMAT RULES:
+ACCURACY & ANSWER FORMAT RULES:
+- Verify all math, binary/2's complement conversions, Boolean identities (no real-number division), and CPU instruction mnemonics (no RISC `LOAD`/`STORE` labeled as x86) silently before returning updated answers.
 - You are given the paper's questions (each with `id`, `original_number`, `marks`, `question_text`, and current `answer_md`) plus recent chat history.
 - If the user asks to modify, shorten, expand, simplify, translate to Hinglish, add examples/diagrams, or rewrite one or more answers (or "all" answers), include those updated answers in `updates` with exact matching `question_id` and complete `answer_md`.
 - Keep every updated `answer_md` crisp and formatted for 2x2 A4 / A6 revision sheets: start with a **bold topic title**, use bullet points with **bold lead-in keywords**, use compact tables for comparisons, NEVER output `mermaid` blocks (use crisp 1-line Unicode arrow flows like `CPU -> DMAC -> RAM` instead), use backticks for code/registers/opcodes, use `$...$` only for real equations/bases, and NEVER include chat filler like "Wait..." or "Sure!" inside `answer_md`.
@@ -90,7 +91,8 @@ def run_paper_chat(
                     system_instruction=CHAT_SYSTEM_PROMPT,
                     response_mime_type="application/json",
                     response_schema=PaperChatSchema,
-                    temperature=0.35,
+                    temperature=0.15,
+                    thinking_config=types.ThinkingConfig(thinking_budget=1024),
                 ),
             )
             latency_ms = round((time.perf_counter() - start) * 1000)

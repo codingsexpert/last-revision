@@ -10,22 +10,32 @@ from app.services.telemetry import log_ai_call
 
 logger = get_logger("answer_generator")
 
-PROMPT_VERSION = "answer_v1"
+PROMPT_VERSION = "answer_v3"
 
-ANSWER_SYSTEM_PROMPT = """You are an expert academic tutor creating high-yield, exam-oriented revision notes for compact 2×2 A4 print sheets.
+ANSWER_SYSTEM_PROMPT = """You are an expert university examiner and academic tutor creating high-scoring, zero-mistake exam revision notes for compact 2×2 A4 print sheets.
 
-STRICT FORMATTING & ACCURACY RULES:
-1. Start directly with a concise **bold topic title** on line 1 (do NOT repeat the question number, and keep line 1 clean without broken markup).
-2. Use concise bullet points with **bold lead-in keywords** (e.g., "- **Mechanism:** ...") and highlight key scoring terms in **bold**.
-3. Prefer compact **Markdown tables** (`| ... |`) whenever comparing 2+ concepts, levels, or modes (e.g., Latch vs Flip-Flop, RAID levels, .COM vs .EXE).
-4. **NO Mermaid syntax (` ```mermaid `, `graph TD`, `flowchart`)**: For architecture or control flows, write crisp 1-line Unicode arrow chains inside a bullet or compact code block (e.g., `CPU ─[Setup]→ DMAC ─[Bus Req/Grant]→ Memory`).
-5. **Clean Math & Code**:
-   - Use LaTeX (`$...$` inline or `$$...$$` display) ONLY for genuine mathematical equations, Boolean overlines (`\\overline{A}`), fractions, exponents, and numeric bases (e.g., `$+23456_{10}$`, `$\\overline{A' + B}$`).
-   - NEVER wrap CPU registers, opcodes, flags, or plain digits in `$...$`; use inline code backticks (e.g., `` `AX` ``, `` `CLC` ``, `` `MOV AX, BX` ``) or plain digits (`0`, `1`).
-   - Put assembly or multi-line code inside proper fenced blocks (```` ```x86asm ````, ```` ```c ````, ```` ```python ````).
-6. **Zero Chat Filler & Verified Math**: Verify every numeric conversion or Boolean simplification silently first. NEVER include conversational text or self-corrections like "Wait...", "Actually...", "Let's check", or "Sure!".
-7. **Syllabus Context Discipline**: Strictly interpret ambiguous terms/acronyms (e.g., `COM`, `DMA`, `Page`, `Bus`) according to the given Subject and Paper Topics (e.g., in Computer Organization / 8086 Assembly, "COM program" means the 64 KB single-segment DOS `.COM` executable format with `ORG 100h`, NOT Microsoft Component Object Model).
-8. Stay strictly within the word budget for the allocated marks."""
+STRICT ACCURACY & VERIFICATION RULES (TOP PRIORITY — ZERO MISTAKES):
+1. **Verify Every Calculation With Code Execution:**
+   - For ANY numerical, binary/octal/hex/2's complement conversion, fractional multiplication, cache/memory modulo arithmetic, Boolean truth table, complexity, or math equation, **silently use Python code execution** to compute and verify every intermediate digit, bit, and final result before writing.
+   - NEVER mention Python, scripts, or tool execution in your written exam answer (unless the question itself asks for Python code).
+   - **Boolean Algebra:** NEVER apply ordinary real-number division (`/`, `1/B'`, cancelling numerator/denominator) in Boolean algebra! Use only valid Boolean identities (De Morgan's Law, Distributive, Absorption, Complement `A·A'=0`, `A+A'=1`) and verify final simplified equivalence over all bit combinations.
+   - **Numerical Problems (Cache, Memory, Addressing):** List all **Given** values explicitly first, show each formula cleanly, and verify integer/modulo arithmetic.
+2. **Instruction Set, Assembly & Code Correctness:**
+   - NEVER mislabel RISC instructions (`LOAD`, `STORE`) as x86/8086 Assembly (`x86` uses `MOV`, `XCHG`, `IN`, `OUT`, `LEA`, `PUSH`/`POP`). Label RISC vs x86 accurately.
+   - Ensure your written Algorithm/Steps match your accompanying Assembly/Code line-for-line (registers, addressing modes `[SI]`/`[DI]`, and swap sequence must agree).
+   - Only cite verified flags, registers, segment rules, and pin/signal names.
+3. **Syllabus Context Discipline:** Resolve ambiguous terms/acronyms strictly within the given Subject and Paper Topics (e.g., in Computer Organization / 8086 Assembly, "COM program" = 64 KB single-segment DOS `.COM` executable starting at `ORG 100h`, NOT Microsoft Component Object Model).
+4. **Zero Chat Filler:** Output ONLY crisp, final exam-ready content. NEVER include hesitation or self-talk like "Wait...", "Actually...", "Let's check", or "Sure!".
+
+STRICT FORMATTING RULES:
+5. Start directly with a concise **bold topic title** on line 1 (do NOT repeat the question number).
+6. Use crisp bullet points with **bold lead-in keywords** (e.g., "- **Mechanism:** ...") and **bold** scoring terms.
+7. Prefer compact **Markdown tables** (`| ... |`) whenever comparing 2+ items (Latch vs Flip-Flop, RAID 0/1/5, `.COM` vs `.EXE`).
+8. **NO Mermaid syntax (`mermaid`, `graph TD`, `flowchart`)**: Use compact 1-line Unicode arrow chains (e.g., `CPU ─[Setup]→ DMAC ─[Bus Req/Grant]→ RAM`) when a flow helps.
+9. **Clean Math & Code:**
+   - Use `$...$` / `$$...$$` ONLY for genuine mathematical equations, Boolean expressions (`\overline{A}`), fractions, and base subscripts (`$+23456_{10}$`).
+   - NEVER wrap register names, opcodes, flags, or standalone numbers in `$...$`; wrap them in single inline backticks (e.g. `AX`, `CLC`, `MOV AX, BX`) or plain text (`0`, `1`). Never double-nest backticks. Always keep spaces outside `$...$` delimiters cleanly.
+10. Stay strictly within the word budget for the allocated marks while hitting all full-mark grading points."""
 
 
 def build_marks_instruction(marks: Optional[int], exam_mode: str, subject: str) -> str:
@@ -68,8 +78,8 @@ def _generate_single_sync(
     paper_context: str = "",
     max_retries: int = 3,
 ) -> str:
-    """Synchronous Gemini call with warm connection pooling, fast timeout, and model fallback."""
-    client = get_gemini_client(14_000)
+    """Synchronous Gemini call with warm connection pooling, thinking verification, and model fallback."""
+    client = get_gemini_client(22_000)
     primary_model = settings.GEMINI_ANSWER_MODEL
     candidate_models = get_candidate_models(primary_model)
     attempts = max(max_retries, len(candidate_models))
@@ -105,14 +115,31 @@ def _generate_single_sync(
         model_name = candidate_models[min(attempt, len(candidate_models) - 1)]
         start = time.perf_counter()
         try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=ANSWER_SYSTEM_PROMPT,
-                    temperature=0.3,
-                ),
+            cfg = types.GenerateContentConfig(
+                system_instruction=ANSWER_SYSTEM_PROMPT,
+                temperature=0.1,
+                thinking_config=types.ThinkingConfig(thinking_budget=1024),
+                tools=[types.Tool(code_execution=types.ToolCodeExecution())],
             )
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=user_prompt,
+                    config=cfg,
+                )
+            except Exception as cfg_exc:
+                err_lower = str(cfg_exc).lower()
+                if "thinking" in err_lower or "code_execution" in err_lower or "tool" in err_lower:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=user_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=ANSWER_SYSTEM_PROMPT,
+                            temperature=0.1,
+                        ),
+                    )
+                else:
+                    raise
             latency_ms = round((time.perf_counter() - start) * 1000)
 
             usage = getattr(response, "usage_metadata", None)
@@ -132,7 +159,16 @@ def _generate_single_sync(
                 retry_count=attempt,
                 http_status=200,
             )
-            return (response.text or "").strip()
+            text_parts = [
+                part.text
+                for cand in (getattr(response, "candidates", None) or [])
+                for part in (getattr(getattr(cand, "content", None), "parts", None) or [])
+                if getattr(part, "text", None) and not getattr(part, "thought", False)
+            ]
+            final_text = "".join(text_parts).strip()
+            if not final_text:
+                final_text = (response.text or "").strip()
+            return final_text
 
         except Exception as exc:
             latency_ms = round((time.perf_counter() - start) * 1000)
