@@ -20,6 +20,7 @@ import {
   fetchBackendHealth,
   getPaperDetails,
   getPdfDownloadUrl,
+  getSheetPreviewUrl,
   listPapers,
   streamPaperChat,
   streamPaperPipeline,
@@ -41,6 +42,7 @@ interface PdfAttachment {
   sheet_count: number;
   mini_page_count: number;
   download_url: string;
+  version?: number;
 }
 
 interface ThreadMessage {
@@ -184,7 +186,27 @@ export default function Home() {
     return [...list, incoming];
   };
 
-  const handleStreamEvent = (msgId: string, ev: StreamEvent) => {
+  const preloadSheetPreviews = useCallback(
+    (
+      paperId: string | undefined,
+      sheetCount: number,
+      mode: "2x2_a4" | "a6_booklet",
+      cacheKey: string
+    ) => {
+      if (!paperId || sheetCount <= 0 || typeof window === "undefined") return;
+      for (let num = 1; num <= Math.min(sheetCount, 6); num += 1) {
+        const img = new window.Image();
+        img.src = getSheetPreviewUrl(paperId, num, mode, cacheKey);
+      }
+    },
+    []
+  );
+
+  const handleStreamEvent = (
+    msgId: string,
+    ev: StreamEvent,
+    targetPaperId?: string
+  ) => {
     if (ev.type === "step") {
       updateAssistantMsg(msgId, (m) => ({
         ...m,
@@ -210,6 +232,14 @@ export default function Home() {
         questions: ev.updated_question_ids.length > 0 ? ev.questions : m.questions,
       }));
     } else if (ev.type === "pdf_ready") {
+      const pdfVersion = Date.now();
+      const cacheKey = `${msgId}-${pdfVersion}`;
+      preloadSheetPreviews(
+        targetPaperId || activePaper?.id,
+        ev.sheet_count,
+        ev.layout_mode,
+        cacheKey
+      );
       updateAssistantMsg(msgId, (m) => {
         const qCount = ev.questions_count ?? m.questions?.length ?? 0;
         const summaryText =
@@ -223,6 +253,7 @@ export default function Home() {
             sheet_count: ev.sheet_count,
             mini_page_count: ev.mini_page_count,
             download_url: ev.download_url,
+            version: pdfVersion,
           },
         };
       });
@@ -345,7 +376,7 @@ export default function Home() {
             layout_mode: layoutMode,
             density,
           },
-          (ev) => handleStreamEvent(assistantMsgId, ev)
+          (ev) => handleStreamEvent(assistantMsgId, ev, uploaded.paper.id)
         );
         refreshPapers();
       } catch (err) {
@@ -417,7 +448,7 @@ export default function Home() {
           layout_mode: layoutMode,
           density,
         },
-        (ev) => handleStreamEvent(assistantMsgId, ev)
+        (ev) => handleStreamEvent(assistantMsgId, ev, activePaper.id)
       );
       refreshPapers();
     } catch (err) {
@@ -458,6 +489,13 @@ export default function Home() {
     }));
     try {
       const res = await exportPaperPdf(activePaper.id, mode, density);
+      const pdfVersion = Date.now();
+      preloadSheetPreviews(
+        activePaper.id,
+        res.sheet_count,
+        res.layout_mode,
+        `${msgId}-${pdfVersion}`
+      );
       updateAssistantMsg(msgId, (m) => ({
         ...m,
         isFinished: true,
@@ -473,6 +511,7 @@ export default function Home() {
           sheet_count: res.sheet_count,
           mini_page_count: res.mini_page_count,
           download_url: res.download_url,
+          version: pdfVersion,
         },
       }));
       window.open(getPdfDownloadUrl(res.download_url), "_blank", "noopener");
@@ -766,7 +805,7 @@ export default function Home() {
                               paperId={activePaper?.id}
                               sheetCount={m.pdf.sheet_count}
                               miniPageCount={m.pdf.mini_page_count}
-                              cacheKey={m.id}
+                              cacheKey={`${m.id}-${m.pdf.version ?? 0}`}
                             />
                           )}
                         </div>

@@ -1,7 +1,63 @@
 "use client";
 
+import { useState } from "react";
 import { getSheetPreviewUrl, type QuestionRecord } from "@/lib/api";
 import { AnswerRenderer } from "./AnswerRenderer";
+
+interface SheetImageCardProps {
+  src: string;
+  sheetNum: number;
+}
+
+function SheetImageCard({ src, sheetNum }: SheetImageCardProps) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const imgUrl = retryTick > 0 ? `${src}&r=${retryTick}` : src;
+
+  return (
+    <div className="relative mx-auto max-w-3xl overflow-hidden rounded-xl bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_20px_45px_-14px_rgba(50,50,93,0.18)]">
+      {!loaded && !failed && (
+        <div className="flex aspect-[210/297] w-full animate-pulse flex-col items-center justify-center gap-2 bg-zinc-50 text-zinc-400">
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-300 border-t-zinc-600" />
+          <span className="text-[11px] font-medium">
+            Loading A4 Sheet {sheetNum}...
+          </span>
+        </div>
+      )}
+      {failed ? (
+        <div className="flex aspect-[210/297] w-full flex-col items-center justify-center gap-2 bg-zinc-50 text-xs text-zinc-500">
+          <span>Could not load Sheet {sheetNum}.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setFailed(false);
+              setLoaded(false);
+              setRetryTick((n) => n + 1);
+            }}
+            className="studio-btn-secondary rounded-lg px-3 py-1 text-[11px] font-medium"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={imgUrl}
+          alt={`A4 Sheet ${sheetNum}`}
+          decoding="async"
+          fetchPriority={sheetNum === 1 ? "high" : "auto"}
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className={`block h-auto w-full transition-opacity duration-200 ${
+            loaded ? "opacity-100" : "h-0 opacity-0"
+          }`}
+        />
+      )}
+    </div>
+  );
+}
 
 interface SheetPreviewProps {
   questions: QuestionRecord[];
@@ -46,19 +102,10 @@ export function SheetPreview({
         </div>
 
         <div className="space-y-5">
-          {Array.from({ length: sheetCount }, (_, i) => i + 1).map((num) => (
-            <div
-              key={`${num}-${cacheKey || ""}`}
-              className="mx-auto max-w-3xl overflow-hidden rounded-xl bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_20px_45px_-14px_rgba(50,50,93,0.18)]"
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={getSheetPreviewUrl(paperId, num, layoutMode, cacheKey)}
-                alt={`A4 Sheet ${num}`}
-                className="block h-auto w-full"
-              />
-            </div>
-          ))}
+          {Array.from({ length: sheetCount }, (_, i) => i + 1).map((num) => {
+            const url = getSheetPreviewUrl(paperId, num, layoutMode, cacheKey);
+            return <SheetImageCard key={url} src={url} sheetNum={num} />;
+          })}
         </div>
       </div>
     );

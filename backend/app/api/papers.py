@@ -52,6 +52,62 @@ def _pop_cached_upload_bytes(paper_id: str) -> Optional[bytes]:
         return None
     return data
 
+
+# In-memory caches for instant Download PDF & zero-wait Preview 2x2 sheet rendering.
+_PDF_CACHE: dict[tuple[str, str], tuple[float, bytes]] = {}
+_PREVIEW_CACHE: dict[tuple[str, str], tuple[float, list[bytes]]] = {}
+_PREVIEW_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_EXPORT_CACHE_TTL_S = 900.0
+_EXPORT_CACHE_MAX = 16
+
+
+def _evict_expired_exports(now: float) -> None:
+    for cache in (_PDF_CACHE, _PREVIEW_CACHE):
+        expired = [k for k, (ts, _) in cache.items() if now - ts > _EXPORT_CACHE_TTL_S]
+        for k in expired:
+            cache.pop(k, None)
+        while len(cache) >= _EXPORT_CACHE_MAX:
+            cache.pop(next(iter(cache)), None)
+
+
+def _store_pdf_and_previews(paper_id: str, layout_mode: str, pdf_bytes: bytes) -> list[bytes]:
+    """Cache exported PDF bytes and pre-render all A4 sheet PNGs in memory for instant previews."""
+    now = time.monotonic()
+    _evict_expired_exports(now)
+    key = (paper_id, layout_mode)
+    _PDF_CACHE[key] = (now, pdf_bytes)
+
+    sheet_pngs: list[bytes] = []
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            pix = page.get_pixmap(dpi=135, alpha=False)
+            sheet_pngs.append(pix.tobytes("png"))
+
+    _PREVIEW_CACHE[key] = (now, sheet_pngs)
+    return sheet_pngs
+
+
+def _get_cached_pdf(paper_id: str, layout_mode: str) -> Optional[bytes]:
+    entry = _PDF_CACHE.get((paper_id, layout_mode))
+    if not entry:
+        return None
+    ts, data = entry
+    if time.monotonic() - ts > _EXPORT_CACHE_TTL_S:
+        _PDF_CACHE.pop((paper_id, layout_mode), None)
+        return None
+    return data
+
+
+def _get_cached_previews(paper_id: str, layout_mode: str) -> Optional[list[bytes]]:
+    entry = _PREVIEW_CACHE.get((paper_id, layout_mode))
+    if not entry:
+        return None
+    ts, sheets = entry
+    if time.monotonic() - ts > _EXPORT_CACHE_TTL_S:
+        _PREVIEW_CACHE.pop((paper_id, layout_mode), None)
+        return None
+    return sheets
+
 ALLOWED_MIME_TYPES = {
     "application/pdf": "pdf",
     "image/png": "png",
@@ -473,6 +529,9 @@ async def export_paper_pdf(
             layout_mode=layout_mode,
             density=density,
         )
+        asyncio.create_task(
+            asyncio.to_thread(_store_pdf_and_previews, paper_id, layout_mode, pdf_bytes)
+        )
 
         export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
         supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).upload(
@@ -551,12 +610,14 @@ async def download_paper_pdf(
         raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
 
     mode = layout_mode or paper.get("layout_mode") or "2x2_a4"
-    export_path = paper.get("output_pdf_path") or f"exports/{paper_id}/last-revision-{mode}.pdf"
-
-    try:
-        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(export_path)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Exported PDF not found: {exc}")
+    pdf_bytes = _get_cached_pdf(paper_id, mode)
+    if pdf_bytes is None:
+        export_path = paper.get("output_pdf_path") or f"exports/{paper_id}/last-revision-{mode}.pdf"
+        try:
+            pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(export_path)
+            _PDF_CACHE[(paper_id, mode)] = (time.monotonic(), pdf_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"Exported PDF not found: {exc}")
 
     safe_slug = _sanitize_filename(paper.get("title") or "last-revision")
     filename = f"{safe_slug}-{mode}.pdf"
@@ -573,36 +634,58 @@ async def preview_pdf_sheet(
     sheet_num: int,
     layout_mode: Optional[Literal["2x2_a4", "a6_booklet"]] = Query(default=None),
 ):
-    """Render a crisp PNG preview of a specific A4 sheet from the exported PDF."""
+    """Serve pre-rendered or RAM-cached crisp PNG preview of an exported A4 sheet."""
     if sheet_num < 1:
         raise HTTPException(status_code=400, detail="sheet_num must be >= 1")
-    supabase = get_supabase_client()
-    try:
-        paper_res = supabase.table("papers").select("*").eq("id", paper_id).single().execute()
-        paper = paper_res.data
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Paper not found: {exc}")
 
-    mode = layout_mode or paper.get("layout_mode") or "2x2_a4"
-    export_path = f"exports/{paper_id}/last-revision-{mode}.pdf"
-    try:
-        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(export_path)
-    except Exception:
-        fallback_path = paper.get("output_pdf_path")
-        if not fallback_path:
-            raise HTTPException(status_code=404, detail="Exported PDF not found.")
-        pdf_bytes = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(fallback_path)
-
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        if sheet_num > len(doc):
+    mode = layout_mode or "2x2_a4"
+    cached_sheets = _get_cached_previews(paper_id, mode)
+    if cached_sheets is not None:
+        if sheet_num > len(cached_sheets):
             raise HTTPException(status_code=404, detail="Sheet index out of range.")
-        pix = doc[sheet_num - 1].get_pixmap(dpi=150, alpha=False)
-        png_bytes = pix.tobytes("png")
+        return Response(
+            content=cached_sheets[sheet_num - 1],
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    lock = _PREVIEW_LOCKS.setdefault((paper_id, mode), asyncio.Lock())
+    async with lock:
+        cached_sheets = _get_cached_previews(paper_id, mode)
+        if cached_sheets is None:
+            pdf_bytes = _get_cached_pdf(paper_id, mode)
+            if pdf_bytes is None:
+                def _download_pdf_for_preview() -> bytes:
+                    sb = get_supabase_client()
+                    primary_path = f"exports/{paper_id}/last-revision-{mode}.pdf"
+                    try:
+                        return sb.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(primary_path)
+                    except Exception:
+                        paper_res = sb.table("papers").select("output_pdf_path, layout_mode").eq("id", paper_id).single().execute()
+                        p = paper_res.data or {}
+                        fallback_path = p.get("output_pdf_path")
+                        if not fallback_path:
+                            raise HTTPException(status_code=404, detail="Exported PDF not found.")
+                        return sb.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(fallback_path)
+
+                try:
+                    pdf_bytes = await asyncio.to_thread(_download_pdf_for_preview)
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    raise HTTPException(status_code=404, detail=f"Exported PDF not found: {exc}")
+
+            cached_sheets = await asyncio.to_thread(
+                _store_pdf_and_previews, paper_id, mode, pdf_bytes
+            )
+
+    if sheet_num > len(cached_sheets):
+        raise HTTPException(status_code=404, detail="Sheet index out of range.")
 
     return Response(
-        content=png_bytes,
+        content=cached_sheets[sheet_num - 1],
         media_type="image/png",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "public, max-age=300"},
     )
 
 
@@ -932,6 +1015,9 @@ async def stream_paper_pipeline(
                 layout_mode=layout_mode,
                 density=density,
             )
+            asyncio.create_task(
+                asyncio.to_thread(_store_pdf_and_previews, paper_id, layout_mode, pdf_bytes)
+            )
             export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
             await asyncio.gather(
                 asyncio.to_thread(
@@ -1140,6 +1226,9 @@ async def chat_stream_with_paper(
                     questions=refreshed,
                     layout_mode=layout_mode,
                     density=density,
+                )
+                asyncio.create_task(
+                    asyncio.to_thread(_store_pdf_and_previews, paper_id, layout_mode, pdf_bytes)
                 )
                 export_path = f"exports/{paper_id}/last-revision-{layout_mode}.pdf"
                 await asyncio.gather(
