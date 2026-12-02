@@ -17,7 +17,7 @@ from app.services.answer_generator import (
     generate_answers_batch,
     generate_answers_with_progress,
 )
-from app.services.extractor import extract_questions_with_gemini
+from app.services.extractor import extract_paper_with_gemini, extract_questions_with_gemini
 from app.services.paper_chat import run_paper_chat
 from app.services.pdf_engine import generate_revision_pdf
 from app.services.preprocessor import prepare_paper_images, prepare_paper_input
@@ -774,14 +774,32 @@ async def stream_paper_pipeline(
             pages, extracted_text, page_count = await asyncio.to_thread(
                 prepare_paper_input, file_bytes, paper["source_file_type"]
             )
-            extracted = await asyncio.to_thread(
-                extract_questions_with_gemini,
+            parsed_paper = await asyncio.to_thread(
+                extract_paper_with_gemini,
                 pages=pages,
                 paper_id=paper_id,
                 job_id=job_id,
                 trace_id=trace_id,
                 extracted_text=extracted_text,
+                paper_title=paper.get("title") or "",
             )
+            extracted = parsed_paper.questions
+            detected_subject = (parsed_paper.detected_subject or "").strip()
+            effective_subject = (
+                detected_subject
+                if detected_subject and (not paper.get("subject") or paper.get("subject") == "General")
+                else (paper.get("subject") or "General")
+            )
+            if effective_subject != paper.get("subject"):
+                asyncio.create_task(
+                    asyncio.to_thread(
+                        lambda subj=effective_subject: get_supabase_client()
+                        .table("papers")
+                        .update({"subject": subj})
+                        .eq("id", paper_id)
+                        .execute()
+                    )
+                )
 
             def _save_extracted_questions():
                 sb = get_supabase_client()
@@ -847,15 +865,21 @@ async def stream_paper_pipeline(
             t1 = time.perf_counter()
             q_map = {q["id"]: q for q in inserted}
             completed_count = 0
+            topic_preview = "; ".join(
+                f"{q['original_number']} {q['question_text'][:55]}"
+                for q in inserted[:16]
+            )
+            paper_context = f"Title: {paper.get('title') or ''} | Topics: {topic_preview}"
 
             async for q_id, orig_num, answer_md in generate_answers_with_progress(
                 questions=inserted,
-                subject=paper.get("subject") or "General",
+                subject=effective_subject,
                 exam_mode=paper.get("exam_mode") or "university",
                 paper_id=paper_id,
                 job_id=job_id,
                 trace_id=trace_id,
                 user_instruction=user_instruction,
+                paper_context=paper_context,
                 max_concurrency=8,
             ):
                 if q_id in q_map:

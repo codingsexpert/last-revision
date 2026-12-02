@@ -12,14 +12,20 @@ logger = get_logger("answer_generator")
 
 PROMPT_VERSION = "answer_v1"
 
-ANSWER_SYSTEM_PROMPT = """You are an expert academic tutor creating compact, exam-oriented revision notes.
-Format every answer so it looks crisp and scannable in a 2x2 A4 revision sheet:
-1. Start directly with a **bold topic title** on the first line (do NOT repeat the question number).
-2. Use bullet points with **bold lead-in keywords** (e.g., "- **Approach:** ...").
-3. Highlight key scoring terms, formulas, and keywords in **bold**.
-4. Use clean fenced code blocks (```java, ```python, etc.) for programming questions, and LaTeX ($...$ or $$...$$) for math equations.
-5. Where a flowchart or architecture diagram genuinely helps (especially 7+ mark questions), include a concise ```mermaid block.
-6. Stay strictly within the target word budget for the allocated marks."""
+ANSWER_SYSTEM_PROMPT = """You are an expert academic tutor creating high-yield, exam-oriented revision notes for compact 2×2 A4 print sheets.
+
+STRICT FORMATTING & ACCURACY RULES:
+1. Start directly with a concise **bold topic title** on line 1 (do NOT repeat the question number, and keep line 1 clean without broken markup).
+2. Use concise bullet points with **bold lead-in keywords** (e.g., "- **Mechanism:** ...") and highlight key scoring terms in **bold**.
+3. Prefer compact **Markdown tables** (`| ... |`) whenever comparing 2+ concepts, levels, or modes (e.g., Latch vs Flip-Flop, RAID levels, .COM vs .EXE).
+4. **NO Mermaid syntax (` ```mermaid `, `graph TD`, `flowchart`)**: For architecture or control flows, write crisp 1-line Unicode arrow chains inside a bullet or compact code block (e.g., `CPU ─[Setup]→ DMAC ─[Bus Req/Grant]→ Memory`).
+5. **Clean Math & Code**:
+   - Use LaTeX (`$...$` inline or `$$...$$` display) ONLY for genuine mathematical equations, Boolean overlines (`\\overline{A}`), fractions, exponents, and numeric bases (e.g., `$+23456_{10}$`, `$\\overline{A' + B}$`).
+   - NEVER wrap CPU registers, opcodes, flags, or plain digits in `$...$`; use inline code backticks (e.g., `` `AX` ``, `` `CLC` ``, `` `MOV AX, BX` ``) or plain digits (`0`, `1`).
+   - Put assembly or multi-line code inside proper fenced blocks (```` ```x86asm ````, ```` ```c ````, ```` ```python ````).
+6. **Zero Chat Filler & Verified Math**: Verify every numeric conversion or Boolean simplification silently first. NEVER include conversational text or self-corrections like "Wait...", "Actually...", "Let's check", or "Sure!".
+7. **Syllabus Context Discipline**: Strictly interpret ambiguous terms/acronyms (e.g., `COM`, `DMA`, `Page`, `Bus`) according to the given Subject and Paper Topics (e.g., in Computer Organization / 8086 Assembly, "COM program" means the 64 KB single-segment DOS `.COM` executable format with `ORG 100h`, NOT Microsoft Component Object Model).
+8. Stay strictly within the word budget for the allocated marks."""
 
 
 def build_marks_instruction(marks: Optional[int], exam_mode: str, subject: str) -> str:
@@ -59,6 +65,7 @@ def _generate_single_sync(
     stage: str = "answer",
     action: Literal["generate", "regenerate", "shorten", "simplify"] = "generate",
     user_instruction: str = "",
+    paper_context: str = "",
     max_retries: int = 3,
 ) -> str:
     """Synchronous Gemini call with warm connection pooling, fast timeout, and model fallback."""
@@ -68,6 +75,7 @@ def _generate_single_sync(
     attempts = max(max_retries, len(candidate_models))
 
     marks_guide = build_marks_instruction(question.get("marks"), exam_mode, subject)
+    context_block = f"Paper Syllabus Context: {paper_context}\n" if paper_context.strip() else ""
     extra_instruction = ""
     if user_instruction.strip():
         extra_instruction += (
@@ -86,7 +94,7 @@ def _generate_single_sync(
         )
 
     user_prompt = (
-        f"{marks_guide}\n\n"
+        f"{marks_guide}\n{context_block}\n"
         f"Question ({question.get('original_number', '')}):\n"
         f"{question.get('question_text', '')}"
         f"{extra_instruction}"
@@ -265,6 +273,7 @@ async def generate_answers_batch(
     job_id: Optional[str],
     trace_id: str,
     user_instruction: str = "",
+    paper_context: str = "",
     max_concurrency: int = 8,
 ) -> list[tuple[str, str]]:
     """Generate answers for selected questions in parallel for fast response."""
@@ -283,6 +292,7 @@ async def generate_answers_batch(
                 stage="answer",
                 action="generate",
                 user_instruction=user_instruction,
+                paper_context=paper_context,
             )
             return q["id"], answer_md
 
@@ -298,6 +308,7 @@ async def generate_answers_with_progress(
     job_id: Optional[str],
     trace_id: str,
     user_instruction: str = "",
+    paper_context: str = "",
     max_concurrency: int = 8,
 ):
     """Async generator yielding (question_id, original_number, answer_md) as parallel tasks finish."""
@@ -316,6 +327,7 @@ async def generate_answers_with_progress(
                 stage="answer",
                 action="generate",
                 user_instruction=user_instruction,
+                paper_context=paper_context,
             )
             return q["id"], str(q.get("original_number") or ""), answer_md
 

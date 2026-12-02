@@ -14,7 +14,7 @@ logger = get_logger("extractor")
 PROMPT_VERSION = "extract_v1"
 
 EXTRACTION_SYSTEM_PROMPT = """You are an expert exam question-paper parser.
-Your job is to extract EVERY readable question from the provided question paper page images in the EXACT order they appear.
+Your job is to extract EVERY readable question from the provided question paper in the EXACT order they appear.
 
 CRITICAL RULES:
 1. Preserve the EXACT original sequence and EXACT original numbering as printed on the paper (e.g. "1. (a)", "1. (b)", "Q.2 (i)", "3(a)", etc.). NEVER renumber questions.
@@ -22,7 +22,9 @@ CRITICAL RULES:
 3. Extract marks as an integer if printed next to the question or section (e.g. [5], (10 Marks), 2M -> 2), otherwise null.
 4. Set is_or_choice = true if the question is an "OR" / alternative option for the preceding question.
 5. Capture the complete question_text accurately, including any sub-prompts, code snippets, or numerical values.
-6. Do NOT generate answers here — only extract the questions faithfully."""
+   - For Boolean algebra, preserve overlines/complements carefully using $\\overline{...}$ or (...)' — NEVER confuse a Boolean overline bar with division (`/`).
+6. Identify the exact subject / course name (and course code if visible in title or headers, e.g. "Computer Organization & Assembly Language (MCS-202)") in `detected_subject`.
+7. Do NOT generate answers here — only extract the questions faithfully."""
 
 
 class ExtractedQuestion(BaseModel):
@@ -47,27 +49,33 @@ class ExtractedQuestion(BaseModel):
 
 
 class ExtractedPaperSchema(BaseModel):
+    detected_subject: Optional[str] = Field(
+        default=None,
+        description="Exact course/subject inferred from paper title, course code, and question topics.",
+    )
     questions: list[ExtractedQuestion]
 
 
-def extract_questions_with_gemini(
+def extract_paper_with_gemini(
     *,
     pages: list[tuple[bytes, str]],
     paper_id: str,
     job_id: Optional[str],
     trace_id: str,
     extracted_text: Optional[str] = None,
+    paper_title: str = "",
     max_retries: int = 3,
-) -> list[ExtractedQuestion]:
-    """Send digital PDF text or page images to Gemini and return structured questions in exact paper order."""
+) -> ExtractedPaperSchema:
+    """Send digital PDF text or page images to Gemini and return detected subject + structured questions."""
     client = get_gemini_client(18_000)
     primary_model = settings.GEMINI_EXTRACT_MODEL
     candidate_models = get_candidate_models(primary_model)
     attempts = max(max_retries, len(candidate_models))
 
+    title_hint = f"Document Filename/Title: {paper_title}\n\n" if paper_title else ""
     if extracted_text and extracted_text.strip():
         contents: list = [
-            "Extract all questions from this exam question paper text in exact printed order and numbering.\n\n"
+            f"{title_hint}Extract all questions and detected_subject from this exam question paper text in exact printed order and numbering.\n\n"
             f"--- QUESTION PAPER TEXT ---\n{extracted_text.strip()}"
         ]
     else:
@@ -76,7 +84,7 @@ def extract_questions_with_gemini(
             for img_bytes, mime_type in pages
         ]
         contents.append(
-            "Extract all questions from these question paper pages in exact printed order and numbering."
+            f"{title_hint}Extract all questions and detected_subject from these question paper pages in exact printed order and numbering."
         )
 
     last_error: Optional[Exception] = None
@@ -114,8 +122,7 @@ def extract_questions_with_gemini(
                 http_status=200,
             )
 
-            parsed = ExtractedPaperSchema.model_validate(json.loads(response.text))
-            return parsed.questions
+            return ExtractedPaperSchema.model_validate(json.loads(response.text))
 
         except Exception as exc:
             latency_ms = round((time.perf_counter() - start) * 1000)
@@ -142,3 +149,23 @@ def extract_questions_with_gemini(
                 time.sleep(0.35)
 
     raise RuntimeError(f"Gemini extraction failed after {attempts} attempts: {last_error}")
+
+
+def extract_questions_with_gemini(
+    *,
+    pages: list[tuple[bytes, str]],
+    paper_id: str,
+    job_id: Optional[str],
+    trace_id: str,
+    extracted_text: Optional[str] = None,
+    max_retries: int = 3,
+) -> list[ExtractedQuestion]:
+    """Backward-compatible helper returning only the extracted question list."""
+    return extract_paper_with_gemini(
+        pages=pages,
+        paper_id=paper_id,
+        job_id=job_id,
+        trace_id=trace_id,
+        extracted_text=extracted_text,
+        max_retries=max_retries,
+    ).questions

@@ -22,7 +22,7 @@ LANGUAGE RULE (CRITICAL):
 EDITING & ANSWER FORMAT RULES:
 - You are given the paper's questions (each with `id`, `original_number`, `marks`, `question_text`, and current `answer_md`) plus recent chat history.
 - If the user asks to modify, shorten, expand, simplify, translate to Hinglish, add examples/diagrams, or rewrite one or more answers (or "all" answers), include those updated answers in `updates` with exact matching `question_id` and complete `answer_md`.
-- Keep every updated `answer_md` crisp and formatted for 2x2 A4 / A6 revision sheets: start with a **bold topic title**, use bullet points with **bold lead-in keywords**, and keep fenced code blocks / LaTeX math clean.
+- Keep every updated `answer_md` crisp and formatted for 2x2 A4 / A6 revision sheets: start with a **bold topic title**, use bullet points with **bold lead-in keywords**, use compact tables for comparisons, NEVER output `mermaid` blocks (use crisp 1-line Unicode arrow flows like `CPU -> DMAC -> RAM` instead), use backticks for code/registers/opcodes, use `$...$` only for real equations/bases, and NEVER include chat filler like "Wait..." or "Sure!" inside `answer_md`.
 - Keep `reply` concise (1-3 short sentences summarizing what you updated or answering a brief doubt), because full answers are packed directly into the downloadable Micro PDF rather than printed in chat.
 - If the user is only asking a doubt or question (no edit requested), return `updates: []` and answer clearly in `reply`."""
 

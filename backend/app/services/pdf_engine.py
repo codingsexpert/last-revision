@@ -1,14 +1,30 @@
 import asyncio
 import html
+from pathlib import Path
 import re
 from typing import Literal, Optional
 import markdown
 import pymupdf
-from playwright.async_api import Browser, Playwright, async_playwright
+from playwright.async_api import Browser, Playwright, Route, async_playwright
 
 from app.core.logging import get_logger
 
 logger = get_logger("pdf_engine")
+
+KATEX_DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "node_modules" / "katex" / "dist"
+HAS_KATEX = (
+    (KATEX_DIST_DIR / "katex.min.css").is_file()
+    and (KATEX_DIST_DIR / "katex.min.js").is_file()
+    and (KATEX_DIST_DIR / "contrib" / "auto-render.min.js").is_file()
+)
+_KATEX_MIME_BY_EXT = {
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+}
+_KATEX_ASSET_CACHE: dict[str, bytes] = {}
 
 _pw_lock: Optional[asyncio.Lock] = None
 _pw_instance: Optional[Playwright] = None
@@ -115,34 +131,48 @@ body.density-comfort {
 }
 .qa-body p {
   margin: 3.5pt 0;
+  orphans: 2;
+  widows: 2;
 }
 .qa-body p:first-child {
   margin-top: 0;
 }
+.qa-body h1, .qa-body h2, .qa-body h3, .qa-body h4 {
+  font-size: 0.98em;
+  font-weight: 700;
+  color: #111111;
+  margin: 5pt 0 2.5pt 0;
+  line-height: 1.3;
+  break-after: avoid;
+  page-break-after: avoid;
+}
 .qa-body ul {
   list-style-type: disc;
-  margin: 4pt 0 5pt 0;
+  margin: 3.5pt 0 4.5pt 0;
   padding-left: 16pt;
 }
 .qa-body ol {
   list-style-type: decimal;
-  margin: 4pt 0 5pt 0;
+  margin: 3.5pt 0 4.5pt 0;
   padding-left: 16pt;
 }
 .qa-body li {
-  margin: 2.5pt 0;
+  margin: 2.2pt 0;
+  orphans: 2;
+  widows: 2;
 }
 .qa-body strong {
   color: #000000;
   font-weight: 700;
 }
 .qa-body pre {
-  background: transparent;
-  border-left: 1.5pt solid #d1d5db;
-  padding: 2pt 0 2pt 10pt;
-  margin: 5pt 0;
+  background: #f8fafc;
+  border-left: 1.5pt solid #cbd5e1;
+  border-radius: 2pt;
+  padding: 3.5pt 8pt;
+  margin: 4pt 0;
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-  font-size: 0.88em;
+  font-size: 0.87em;
   line-height: 1.32;
   white-space: pre-wrap;
   word-break: break-word;
@@ -152,31 +182,210 @@ body.density-comfort {
 .qa-body code {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: 0.90em;
+  background: #f3f4f6;
+  padding: 0.5pt 2.5pt;
+  border-radius: 2pt;
+}
+.qa-body pre code {
+  background: transparent;
+  padding: 0;
 }
 .qa-body table {
   width: 100%;
   border-collapse: collapse;
-  margin: 5pt 0;
+  margin: 4.5pt 0;
   font-size: 0.90em;
   break-inside: avoid;
 }
 .qa-body th, .qa-body td {
   border: 0.6pt solid #9ca3af;
-  padding: 3pt 5pt;
+  padding: 2.5pt 5pt;
   text-align: left;
+  vertical-align: top;
+}
+.qa-body th {
+  background: #f3f4f6;
+  font-weight: 700;
+}
+.katex {
+  font-size: 0.98em;
+}
+.katex-display {
+  margin: 4pt 0;
+  text-align: left;
+}
+.flow-box {
+  background: #f8fafc;
+  border: 0.7pt solid #d1d5db;
+  border-radius: 4pt;
+  padding: 4pt 7pt;
+  margin: 4.5pt 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.flow-title {
+  font-size: 0.82em;
+  font-weight: 700;
+  color: #374151;
+  margin-bottom: 2.5pt;
+}
+.flow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3pt;
+  margin: 2pt 0;
+  font-size: 0.86em;
+  line-height: 1.3;
+}
+.flow-node {
+  display: inline-block;
+  background: #ffffff;
+  border: 0.6pt solid #9ca3af;
+  border-radius: 3pt;
+  padding: 1pt 4.5pt;
+  font-weight: 600;
+  color: #111827;
+}
+.flow-arrow {
+  color: #4b5563;
+  font-size: 0.9em;
+  font-weight: 500;
 }
 """
 
 
+def _parse_mermaid_node(token: str, labels: dict[str, str]) -> str:
+    tok = token.strip()
+    m = re.match(r'^([A-Za-z0-9_.-]+)\s*(?:\[\[([^\]]+)\]\]|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})', tok)
+    if m:
+        node_id = m.group(1)
+        label = next((g for g in m.groups()[1:] if g), node_id).strip().strip('"')
+        labels[node_id] = label
+        return label
+    clean_id = tok.strip('"')
+    return labels.get(clean_id, clean_id)
+
+
+def _mermaid_to_flow_html(mermaid_src: str) -> str:
+    """Convert raw Mermaid graph/flowchart syntax into a compact print-friendly HTML flow card."""
+    labels: dict[str, str] = {}
+    rows: list[str] = []
+    sub_title: Optional[str] = None
+
+    # Split chained statements on a single line (e.g. "A --> B C --> D") without breaking arrows like "CPU -->"
+    normalized = re.sub(
+        r"[ \t]+(?=(?:subgraph\b|end\b|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]]*\]|\([^)]*\)|\{[^}]*\})?\s*(?:<--|-->|<->)))",
+        "\n",
+        mermaid_src,
+    )
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip().rstrip(";")
+        if not line or re.match(r"^(?:mermaid|graph|flowchart)\b", line, re.IGNORECASE):
+            continue
+        if line.lower().startswith("subgraph "):
+            sub_title = line[9:].strip().strip('"')
+            continue
+        if line.lower() == "end":
+            continue
+
+        # Parse bidirectional or directional edge with optional |label|
+        edge_match = re.match(
+            r'^(.+?)\s*(<-->|<->|-->|---|-\.->|==>)\s*(?:\|([^|]+)\|\s*)?(.+)$',
+            line,
+        )
+        if edge_match:
+            left_raw, op, edge_label, right_raw = edge_match.groups()
+            left_lbl = html.escape(_parse_mermaid_node(left_raw, labels))
+            right_lbl = html.escape(_parse_mermaid_node(right_raw, labels))
+            arrow_sym = "⇄" if "<" in op else "→"
+            if edge_label:
+                arrow_html = f'<span class="flow-arrow">─ {html.escape(edge_label.strip())} {arrow_sym}</span>'
+            else:
+                arrow_html = f'<span class="flow-arrow">{arrow_sym}</span>'
+            rows.append(
+                f'<div class="flow-row">'
+                f'<span class="flow-node">{left_lbl}</span>'
+                f'{arrow_html}'
+                f'<span class="flow-node">{right_lbl}</span>'
+                f'</div>'
+            )
+
+    if not rows:
+        fallback = html.escape(mermaid_src.strip())
+        return f'<pre>{fallback}</pre>'
+
+    title_html = f'<div class="flow-title">{html.escape(sub_title)}</div>' if sub_title else ""
+    return f'<div class="flow-box">{title_html}{"".join(rows)}</div>'
+
+
+def _replace_mermaid_blocks(md_text: str) -> tuple[str, dict[str, str]]:
+    """Replace fenced and stray inline mermaid blocks with HTML flow-box placeholders."""
+    placeholders: dict[str, str] = {}
+
+    def _store(html_snippet: str) -> str:
+        token = f"LRPROTECTEDFLOW{len(placeholders)}END"
+        placeholders[token] = html_snippet
+        return f"\n\n{token}\n\n"
+
+    # 1. Standard fenced ```mermaid ... ```
+    text = re.sub(
+        r"```mermaid\s*\n([\s\S]*?)```",
+        lambda m: _store(_mermaid_to_flow_html(m.group(1))),
+        md_text,
+        flags=re.IGNORECASE,
+    )
+    # 2. Stray inline "mermaid graph LR ..." without backticks
+    text = re.sub(
+        r"(?m)^\s*(?:[-*+]\s*)?mermaid\s+((?:graph|flowchart)\s+(?:LR|TD|TB|RL)\b[^\n]+)$",
+        lambda m: _store(_mermaid_to_flow_html(m.group(1))),
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text, placeholders
+
+
+def _protect_code_and_math(md_text: str) -> tuple[str, dict[str, str]]:
+    """
+    Protect fenced code blocks and LaTeX math ($...$, $$...$$) from Python-Markdown
+    mangling underscores (_) and backslashes (\\).
+    """
+    protected: dict[str, str] = {}
+
+    def _stash_code(match: re.Match) -> str:
+        token = f"LRPROTECTEDCODE{len(protected)}END"
+        protected[token] = match.group(0)
+        return token
+
+    # Protect fenced code blocks first so '$' inside code isn't parsed as math
+    text = re.sub(r"```[\s\S]*?```", _stash_code, md_text)
+
+    def _stash_math(match: re.Match) -> str:
+        raw_expr = match.group(0)
+        token = f"LRPROTECTEDMATH{len(protected)}END"
+        protected[token] = f'<span class="math-tex">{html.escape(raw_expr)}</span>'
+        return token
+
+    # Display math $$...$$ or \[...\]
+    text = re.sub(r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]", _stash_math, text)
+    # Inline math $...$ (avoid matching plain currency like $10 without closing $) or \(...\)
+    text = re.sub(
+        r"(?<!\\)\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)(?<!\\)\$|\\\([\s\S]+?\\\)",
+        _stash_math,
+        text,
+    )
+    return text, protected
+
+
 def _normalize_markdown_lists(md_text: str) -> str:
-    """Ensure a blank line precedes bullet/numbered lists so Python-Markdown parses them as <ul>/<ol>."""
+    """Ensure a blank line precedes bullet/numbered lists outside fenced code blocks."""
     lines = md_text.splitlines()
     out: list[str] = []
     list_pat = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
     for i, line in enumerate(lines):
         if i > 0 and list_pat.match(line):
             prev = lines[i - 1]
-            if prev.strip() and not list_pat.match(prev):
+            if prev.strip() and not list_pat.match(prev) and not prev.strip().startswith("LRPROTECTED"):
                 out.append("")
         out.append(line)
     return "\n".join(out)
@@ -189,11 +398,27 @@ def _render_qa_html(q: dict) -> str:
     marks_html = f'<span class="qa-marks">[{marks}M]</span>' if marks is not None else ""
     or_html = '<span class="qa-or">OR</span>' if q.get("is_or_choice") else ""
 
-    answer_md = _normalize_markdown_lists(q.get("answer_md") or "")
+    raw_md = q.get("answer_md") or ""
+    raw_md, flow_placeholders = _replace_mermaid_blocks(raw_md)
+    safe_md, code_math_placeholders = _protect_code_and_math(raw_md)
+    normalized_md = _normalize_markdown_lists(safe_md)
+
+    # Restore fenced code blocks right before markdown parses them, keeping math protected
+    for tok, val in code_math_placeholders.items():
+        if tok.startswith("LRPROTECTEDCODE"):
+            normalized_md = normalized_md.replace(tok, val)
+
     body_html = markdown.markdown(
-        answer_md,
+        normalized_md,
         extensions=["fenced_code", "tables", "nl2br"],
     )
+
+    for tok, val in code_math_placeholders.items():
+        if tok.startswith("LRPROTECTEDMATH"):
+            body_html = body_html.replace(tok, val)
+
+    for tok, val in flow_placeholders.items():
+        body_html = body_html.replace(f"<p>{tok}</p>", val).replace(tok, val)
 
     return (
         f'<div class="qa-block">'
@@ -316,23 +541,82 @@ async def generate_revision_pdf(
     density_cls = f"density-{density}"
     safe_title = html.escape(paper_title[:60])
 
+    katex_head = (
+        '<link rel="stylesheet" href="http://katex.local/katex.min.css">'
+        if HAS_KATEX
+        else ""
+    )
+    katex_scripts = (
+        r"""
+  <script src="http://katex.local/katex.min.js"></script>
+  <script>
+    if (window.katex) {
+      document.querySelectorAll('.math-tex').forEach(function (el) {
+        var raw = (el.textContent || '').trim();
+        var isDisplay = false;
+        var tex = raw;
+        if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length >= 4) {
+          isDisplay = true;
+          tex = raw.slice(2, -2);
+        } else if (raw.startsWith('\\[') && raw.endsWith('\\]') && raw.length >= 4) {
+          isDisplay = true;
+          tex = raw.slice(2, -2);
+        } else if (raw.startsWith('$') && raw.endsWith('$') && raw.length >= 2) {
+          tex = raw.slice(1, -1);
+        } else if (raw.startsWith('\\(') && raw.endsWith('\\)') && raw.length >= 4) {
+          tex = raw.slice(2, -2);
+        }
+        window.katex.render(tex.trim(), el, {
+          displayMode: isDisplay,
+          throwOnError: false,
+          strict: false
+        });
+      });
+    }
+  </script>"""
+        if HAS_KATEX
+        else ""
+    )
+
     logical_html = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <title>{safe_title}</title>
+  {katex_head}
   <style>{LOGICAL_A4_CSS}</style>
 </head>
 <body class="{density_cls}">
   {blocks_html}
+  {katex_scripts}
 </body>
 </html>"""
+
+    async def _serve_katex_route(route: Route) -> None:
+        rel = route.request.url.removeprefix("http://katex.local/").split("?", 1)[0]
+        target = (KATEX_DIST_DIR / rel).resolve()
+        try:
+            target.relative_to(KATEX_DIST_DIR.resolve())
+        except ValueError:
+            await route.abort()
+            return
+        if not target.is_file():
+            await route.abort()
+            return
+        body = _KATEX_ASSET_CACHE.get(rel)
+        if body is None:
+            body = target.read_bytes()
+            _KATEX_ASSET_CACHE[rel] = body
+        content_type = _KATEX_MIME_BY_EXT.get(target.suffix.lower(), "application/octet-stream")
+        await route.fulfill(status=200, body=body, content_type=content_type)
 
     browser = await _get_warm_browser()
     context = await browser.new_context()
     try:
+        if HAS_KATEX:
+            await context.route("http://katex.local/**", _serve_katex_route)
         page = await context.new_page()
-        await page.set_content(logical_html, wait_until="domcontentloaded")
+        await page.set_content(logical_html, wait_until="load" if HAS_KATEX else "domcontentloaded")
         logical_pdf_bytes = await page.pdf(
             format="A4",
             print_background=True,
